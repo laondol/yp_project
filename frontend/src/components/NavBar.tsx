@@ -372,6 +372,9 @@ export default function NavBar() {
                   {hasPage('admin_construction') && <li><a className="dropdown-item" href="/admin/construction-notices">🚧 공사알림(관리)</a></li>}
                   {hasPage('yard') && <li><a className="dropdown-item" href="/admin/yard">🌾 마당(관리)</a></li>}
                   <li><div className="dropdown-divider"></div></li>
+                  {(user?.role === 'admin' || user?.role === 'leader') && (
+                    <li><a className="dropdown-item" href="/admin/usage">📊 사용분석</a></li>
+                  )}
                   <li><a className="dropdown-item" href="/admin/ai-chat">🤖 관리자 AI</a></li>
                   <li><a className="dropdown-item" href="/admin/ai-feedback">📋 AI 피드백</a></li>
                    {hasPage('admin_ai_train') && <li><a className="dropdown-item" href="/admin/ai-train">📚 양평AI 가르치기</a></li>}
