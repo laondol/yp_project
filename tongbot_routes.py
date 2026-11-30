@@ -4576,7 +4576,7 @@ def route_segment_options():
             for _i, _o in enumerate(tg.plan_options(flat, flng, tlat, tlng, arrival_min,
                                                     limit=5, from_name=fname, to_name=tname)):
                 _hint = _ride_hint(_o)
-                _lbl = f'양평 버스 {_i + 1}' + (f' · {_hint}' if _hint else '')
+                _lbl = f"{_o.get('region') or ''} 버스 {_i + 1}".strip() + (f' · {_hint}' if _hint else '')
                 if _o.get('late_min'):
                     _lbl += f" ({_o['late_min']}분 늦음)"
                 add('yp_graph', _lbl, _o)
@@ -4617,6 +4617,56 @@ def route_segment_options():
                     'distance_km': round(ride_km + (a['distance_m'] + b['distance_m']) / 1000, 1),
                     'estimated': True,
                 })
+        except Exception:
+            pass
+
+    # 1-1) 내 자전거 (자전거도로 기반, 설정에서 사용 시)
+    if pref.get('bike_enabled') and 1.0 <= km <= 40.0:
+        try:
+            from services import bike_graph as bg
+            br = bg.route(flat, flng, tlat, tlng)
+            if br:
+                wa = max(1, int(round(br['access_km'] / 4.5 * 60)) + 1)
+                wb = max(1, int(round(br['egress_km'] / 4.5 * 60)) + 1)
+                nm = (br['names'][0] if br.get('names') else '자전거도로')
+                steps = [
+                    {'mode': '🚶 도보', 'from': fname, 'to': f"{nm} 진입",
+                     'detail': f"자전거도로까지 {int(br['access_km'] * 1000)}m", 'time_min': wa},
+                    {'mode': '🚲 자전거', 'from': f"{nm} 진입", 'to': f"{tname} 방면",
+                     'detail': (f"{nm} · {br['km']}km ({br.get('highway') or '자전거도로'})"
+                                + (f" · 상승 {br.get('ascent_m', 0)}m · 최대 {br.get('max_grade_pct', 0)}%"
+                                   if br.get('dem') else '')),
+                     'time_min': br['min']},
+                    {'mode': '🚶 도보', 'from': f"{tname} 방면", 'to': tname,
+                     'detail': f"도착지까지 {int(br['egress_km'] * 1000)}m", 'time_min': wb},
+                ]
+                _slope = f" · 상승 {br.get('ascent_m', 0)}m" if br.get('dem') else ''
+                add('bike_self', f"내 자전거 {wa + br['min'] + wb}분 · {br['km']}km ({nm}){_slope}", {
+                    'steps': steps, 'total_min': wa + br['min'] + wb,
+                    'distance_km': br['km'], 'estimated': True,
+                })
+        except Exception:
+            pass
+
+    # 1-2) 시외버스 (TAGO, 터미널 간 직통)
+    if km >= 15:
+        try:
+            from services import tago_suburb as ts
+            sp = ts.plan(flat, flng, tlat, tlng, arrival_min, date=date,
+                         from_name=fname, to_name=tname)
+            if sp:
+                add('suburb_bus', sp.pop('label'), sp)
+        except Exception:
+            pass
+
+    # 1-3) 고속버스 (TAGO, 여주↔서울경부)
+    if km >= 15:
+        try:
+            from services import tago_express as te
+            ep = te.plan(flat, flng, tlat, tlng, arrival_min, date=date,
+                         from_name=fname, to_name=tname)
+            if ep:
+                add('express_bus', ep.pop('label'), ep)
         except Exception:
             pass
 

@@ -89,3 +89,9 @@ yp_app/
 
 # 서버 임시 파이썬 라이브러리 (requirements 재빌드 전 긴급 설치분)
 .pylibs/
+
+# DEM 타일 (자전거 경사 계산용, 재다운로드 가능)
+data/dem/
+
+# 버스 파일데이터 (수동 다운로드, API 한도 없음)
+data/gbis/

@@ -747,7 +747,7 @@ export default function SchedulePage() {
                         </div>
                         {(r.estimate || r.source === 'estimate') ? (
                           <div className="badge bg-warning text-dark mb-1" style={{ fontSize: 10 }}>⚠ 정확 경로 미제공 (추정)</div>
-                        ) : (['yp_graph', 'rail_seoul', 'bus_seoul', 'bus_link', 'seoul', 'yp_bus', 'train', 'odsay'].includes(r.source) ? (
+                        ) : (['yp_graph', 'rail_seoul', 'bus_seoul', 'bus_link', 'seoul', 'yp_bus', 'train', 'suburb_bus', 'express_bus', 'odsay'].includes(r.source) ? (
                           <div className="badge bg-info text-dark mb-1" style={{ fontSize: 10 }}>공공데이터·시간표 기반</div>
                         ) : null)}
                         {rows.length > 0 ? rows : (

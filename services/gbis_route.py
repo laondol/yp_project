@@ -76,16 +76,23 @@ def _get(path, params):
     key = _key()
     if not key or quota_blocked():
         return []
-    try:
-        r = requests.get(f'{BASE}/{path}', params={**params, 'serviceKey': key, 'format': 'json'}, timeout=12)
-        if r.status_code == 429 or 'LIMITED_NUMBER_OF_SERVICE' in r.text[:300]:
-            _QUOTA['blocked_at'] = _t.time()
-            return []
-        if r.status_code != 200:
-            return []
-        return r.json()
-    except Exception:
-        return []
+    # 초당 제한은 잠깐 대기 후 재시도, 일일 한도만 차단으로 기록
+    for _attempt in range(3):
+        try:
+            r = requests.get(f'{BASE}/{path}', params={**params, 'serviceKey': key, 'format': 'json'}, timeout=12)
+            txt = r.text[:400]
+            if r.status_code == 429 or 'LIMITED_NUMBER_OF_SERVICE' in txt:
+                if 'PER_SECOND' in txt or '초당' in txt:
+                    _t.sleep(0.6)
+                    continue
+                _QUOTA['blocked_at'] = _t.time()
+                return []
+            if r.status_code != 200:
+                return []
+            return r.json()
+        except Exception:
+            _t.sleep(0.4)
+    return []
 
 
 def route_list(keyword):

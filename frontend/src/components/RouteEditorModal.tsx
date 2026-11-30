@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PlanLike, RouteChain, RouteNode, RouteOption } from '../lib/routeChain'
+import { exitNo, isTransferAt, legKind, lineName, optionColor, segStyle, taxiLast } from '../lib/routeVisual'
 import {
   buildChain,
   chainForOption,
@@ -130,6 +131,9 @@ function sourceBadge(src?: string): { text: string; cls: string } {
   const s = String(src || '')
   if (s === 'actual') return { text: '내 기록', cls: 'bg-primary' }
   if (s === 'walk') return { text: '도보', cls: 'bg-secondary' }
+  if (s === 'bike' || s === 'bike_self') return { text: '자전거', cls: 'bg-info text-dark' }
+  if (s === 'suburb_bus') return { text: '시외버스', cls: 'bg-success' }
+  if (s === 'express_bus') return { text: '고속버스', cls: 'bg-primary' }
   if (s === 'taxi') return { text: '택시', cls: 'bg-warning text-dark' }
   if (s.startsWith('odsay') || ['seoul', 'yp_bus', 'train', 'yp_graph', 'transit', 'cache', 'estimate'].includes(s)) {
     return { text: '대중교통', cls: 'bg-success' }
@@ -285,7 +289,10 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
     }
 
     try {
-      const arrival = targetArrival || p?.arrival || timeOf(s.end_date) || timeOf(s.event_date) || '09:00'
+      const arrivalRaw = targetArrival || p?.arrival || timeOf(s.end_date) || timeOf(s.event_date) || '09:00'
+      const _am = parseHM(arrivalRaw)
+      // 일정 시작 5분 전 도착을 목표로 한다
+      const arrival = _am !== null ? formatHM(_am - 5) : arrivalRaw
       const r = await fetch('/api/bot/route/segment-options', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -301,7 +308,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
         setLoadError(r.error)
         setCandidates([])
       } else {
-        setCandidates(Array.isArray(r?.items) ? r.items : [])
+        setCandidates(taxiLast(Array.isArray(r?.items) ? r.items : []))
         if (!(r?.items || []).length) setLoadError('경로 후보를 찾지 못했습니다. 직접 편집할 수 있습니다.')
       }
     } catch {
@@ -691,7 +698,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
           arrival, date: (schedule?.event_date || '').slice(0, 10),
         }),
       }).then(x => x.json())
-      setLegOptions(Array.isArray(r?.items) ? r.items : [])
+      setLegOptions(taxiLast(Array.isArray(r?.items) ? r.items : []))
       if (r?.error) setLegError(r.error)
     } catch {
       setLegError('구간 후보를 불러오지 못했습니다.')
@@ -931,10 +938,33 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
     if (!chain || activeLeg === null) return
     const steps = opt.steps || []
     if (!steps.length) return
-    setChain(replaceLegWithSteps(chain, activeLeg, steps))
+    const next = replaceLegWithSteps(chain, activeLeg, steps)
+    // 선택한 구간의 소요시간 변화만큼 뒤 구간·환승의 시각을 함께 이동한다.
+    const added = next.legs.length - chain.legs.length
+    const blockEnd = activeLeg + added
+    const dur = (legs: RouteLegLike[], end: number) =>
+      legs.slice(0, end + 1).reduce((a, l) => a + (Number(l.time_min) || 0), 0)
+    const delta = dur(next.legs, blockEnd) - dur(chain.legs, activeLeg)
+    if (delta !== 0) {
+      next.legs = next.legs.map((l, idx) => {
+        if (idx <= blockEnd) return l
+        const shift = (v?: string) => {
+          const m = parseHM(v)
+          return m === null ? v : formatHM(m + delta)
+        }
+        return {
+          ...l,
+          departure: shift(l.departure),
+          arrival: shift(l.arrival),
+          ready_at: shift(l.ready_at),
+        }
+      })
+    }
+    setChain(next)
+    setLegOptions([])
     setActiveLeg(null)
     setLineMap(null)
-    setBanner('')
+    setBanner(delta !== 0 ? `구간을 바꿔 뒤 구간 시각을 ${delta > 0 ? '+' : ''}${delta}분 조정했습니다.` : '')
   }
 
   function applyManualLeg() {
@@ -1114,9 +1144,24 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
   }
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 80, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
-      <div style={{ background: '#fff', borderRadius: 16, width: 720, maxWidth: '100%', maxHeight: '92vh', overflow: 'auto', boxShadow: '0 10px 30px rgba(0,0,0,0.3)' }}>
-        <div className="d-flex justify-content-between align-items-center p-3 border-bottom sticky-top bg-white" style={{ zIndex: 2 }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 80, display: 'flex', alignItems: 'stretch', justifyContent: 'center' }}>
+      <style>{`
+        .route-editor-full { -webkit-overflow-scrolling: touch; }
+        .route-seg-card .text-muted { font-size: 12px; }
+        @media (max-width: 768px) {
+          .route-editor-full { height: 100dvh; max-height: 100dvh; }
+          .route-editor-head { padding: 8px 10px !important; flex-wrap: wrap; gap: 6px; }
+          .route-editor-head .fw-bold { font-size: 14px; }
+          .route-editor-body { padding: 8px !important; }
+          .route-editor-full .small { font-size: 12px; }
+          .route-editor-full .btn-sm { font-size: 12px; padding: .22rem .5rem; }
+          .route-seg-card { padding: 6px !important; }
+          .route-cand-card { padding: 6px !important; }
+          .route-actions { position: sticky; bottom: 0; background: #fff; padding: 8px 0; border-top: 1px solid #dee2e6; z-index: 3; }
+        }
+      `}</style>
+      <div className="route-editor-full" style={{ background: '#fff', width: '100%', height: '100vh', maxHeight: '100vh', overflow: 'auto', boxShadow: '0 10px 30px rgba(0,0,0,0.3)' }}>
+        <div className="route-editor-head d-flex justify-content-between align-items-center p-3 border-bottom sticky-top bg-white" style={{ zIndex: 2 }}>
           <div>
             <div className="fw-bold">✏️ 경로 수정</div>
             <div className="small text-muted">
@@ -1130,7 +1175,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
           </div>
         </div>
 
-        <div className="p-3">
+        <div className="route-editor-body p-3">
           {banner && <div className="alert alert-info py-2 small">{banner}</div>}
           {saveError && <div className="alert alert-danger py-2 small">{saveError}</div>}
 
@@ -1142,7 +1187,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
               </div>
 
               <div className="row g-2">
-                <div className="col-6">
+                <div className="col-12 col-md-6">
                   <label className="small fw-bold d-block">도보 최대 시간</label>
                   <div className="input-group input-group-sm">
                     <input type="number" min={1} max={60} className="form-control" value={walkDraft}
@@ -1152,7 +1197,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                   <div className="small text-muted mt-1">이 시간을 넘는 경로는 빨간색으로 표시합니다.</div>
                 </div>
 
-                <div className="col-6">
+                <div className="col-12 col-md-6">
                   <label className="small fw-bold d-block">공공자전거 (복수 선택)</label>
                   <div className="form-check form-switch">
                     <input className="form-check-input" type="checkbox" id="bikeOn" checked={bikeDraft}
@@ -1297,8 +1342,8 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                 const badge = sourceBadge(o.source)
                 const bad = violationsOf(o).length > 0
                 return (
-                  <div key={i} className={`border rounded p-2 mb-2 ${bad ? 'border-danger' : ''}`}
-                    style={bad ? { background: '#fff5f5' } : undefined}>
+                  <div key={i} className={`route-cand-card rounded p-2 mb-2 ${bad ? 'border-danger' : ''}`}
+                    style={{ border: `1px solid ${bad ? '#dc3545' : optionColor(i) + '66'}`, borderLeft: `5px solid ${optionColor(i)}`, background: bad ? '#fff5f5' : optionColor(i) + '0d' }}>
                     <div className="d-flex justify-content-between align-items-start gap-2">
                       <div className="small">
                         <div className="fw-bold">
@@ -1337,6 +1382,11 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                   <span className="fw-bold">출발 {departure} 고정</span>
                   <span className="text-muted ms-2">도착 {formatClock(times.departureMin + times.total)}</span>
                   <span className="text-muted ms-2">총 {formatDuration(times.total)}</span>
+                  {target && parseHM(target) !== null && (
+                    <span className="badge bg-info text-dark ms-2" style={{ fontSize: 10 }}>
+                      목표 {formatHM(parseHM(target)! - 5)} (일정 5분 전)
+                    </span>
+                  )}
                 </div>
                 <button className="btn btn-sm btn-outline-secondary" onClick={() => setStage('select')}>후보 다시 보기</button>
               </div>
@@ -1384,27 +1434,74 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                 <button className="btn btn-sm btn-outline-success py-0" onClick={() => openAdd(0)}>+ 경유지 추가</button>
               </div>
 
-              {chain.legs.map((leg, i) => (
+              {chain.legs.map((leg, i) => {
+                const stl = segStyle(leg)
+                const kind = legKind(leg.mode)
+                const transfer = isTransferAt(chain.legs, i)
+                const exit = exitNo(leg)
+                return (
                 <div key={leg.id}>
-                  <div className={`border rounded p-2 mb-1 ${leg.needs_recalc ? 'border-warning bg-warning-subtle' : ''}`}
-                    style={{ background: activeLeg === i ? '#eefaf2' : undefined }}>
+                  <div className={`route-seg-card ${transfer ? '' : 'rounded'} mb-1 ${leg.needs_recalc ? 'border-warning' : ''}`}
+                    style={transfer ? {
+                      background: 'transparent',
+                      border: 'none',
+                      borderLeft: '3px dashed #adb5bd',
+                      borderRadius: 0,
+                      padding: '2px 0 2px 10px',
+                      marginLeft: 16,
+                    } : {
+                      background: activeLeg === i ? '#eefaf2' : '#fff',
+                      border: `2px solid ${stl.bar}`,
+                      borderRadius: 10,
+                      padding: 8,
+                      marginBottom: 6,
+                      boxShadow: '0 1px 3px rgba(0,0,0,0.06)',
+                    }}>
                     <div className="d-flex justify-content-between align-items-start gap-2">
                       <div className="small">
-                        <div className="fw-semibold">
-                          {leg.needs_recalc ? '❓ 미정 구간' : leg.mode}
-                          {leg.bus_no ? ` ${leg.bus_no}` : ''}
-                          {typeof leg.eta_min === 'number' ? ` (${leg.eta_min}분 후)` : ''}
-                          {!leg.bus_no && leg.subway_name ? ` ${leg.subway_name}` : ''}
-                          {' · '}{formatDuration(leg.time_min)}
+                        <div className="fw-semibold d-flex align-items-center flex-wrap gap-1">
+                          {!transfer && !leg.needs_recalc && (
+                            <span className="badge bg-dark" style={{ fontSize: 10 }}>구간 {chain.legs.slice(0, i + 1).filter((_, idx) => !isTransferAt(chain.legs, idx)).length}</span>
+                          )}
+                          {leg.needs_recalc ? (
+                            <span className="badge bg-warning text-dark">❓ 미정 구간</span>
+                          ) : transfer ? (
+                            <>
+                              <span className="badge bg-secondary" style={{ fontSize: 10 }}>환승</span>
+                              <span className="text-secondary">{leg.mode}</span>
+                            </>
+                          ) : kind === 'bus' ? (
+                            <span style={{ background: '#198754', borderRadius: 6, padding: '1px 6px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <span style={{ background: '#dc3545', color: '#fff', borderRadius: '50%', padding: '0 8px', minWidth: 24, textAlign: 'center', fontWeight: 800 }}>
+                                {String(leg.bus_no || '버스').replace(/번$/, '')}
+                              </span>
+                              <span style={{ color: '#fff', fontSize: 11 }}>버스</span>
+                            </span>
+                          ) : kind === 'subway' || kind === 'train' ? (
+                            <span style={{ background: stl.chip, color: '#fff', borderRadius: 4, padding: '1px 7px', fontWeight: 700 }}>
+                              {lineName(leg) || (kind === 'train' ? '열차' : '지하철')}
+                            </span>
+                          ) : (
+                            <span className="badge" style={{ background: stl.chip, color: stl.chipText }}>{leg.mode}</span>
+                          )}
+                          {typeof leg.eta_min === 'number' ? <span className="text-muted">({leg.eta_min}분 후)</span> : null}
+                          <span className="text-muted">· {formatDuration(leg.time_min)}</span>
+                          {exit && (
+                            <span title={`${exit}번 출구`} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: '50%', background: '#000', color: '#fff', fontSize: 10, fontWeight: 800 }}>{exit}</span>
+                          )}
                           {leg.departure && (
-                            <span className="badge bg-light text-dark ms-1" style={{ fontSize: 10 }}>
+                            <span className="badge bg-light text-dark" style={{ fontSize: 10 }}>
                               🕐 {leg.departure}{leg.arrival ? `~${leg.arrival}` : ''}
                             </span>
                           )}
                         </div>
                         <div className="text-muted">
-                          {placeLabel(leg.from, leg.to)}
-                          {leg.detail ? ` · ${leg.detail}` : ''}
+                          {transfer ? (leg.detail || '') : (
+                            <>
+                              {placeLabel(leg.from, leg.to)}
+                              {leg.detail ? ` · ${leg.detail}` : ''}
+                            </>
+                          )}
                         </div>
                         {leg.departure && (leg.mode.includes('버스') || leg.mode.includes('지하철') || leg.mode.includes('전철')) && (
                           <div style={{ fontSize: 11, borderLeft: `3px solid ${typeof leg.slack_min === 'number' && leg.slack_min < 10 ? '#dc3545' : '#0d6efd'}`, paddingLeft: 6 }}
@@ -1418,7 +1515,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                           </div>
                         )}
                       </div>
-                      <button className="btn btn-sm btn-outline-secondary py-0" onClick={() => void openLeg(i)}>구간 변경</button>
+                      <button className={`btn btn-sm py-0 ${transfer ? 'btn-link text-secondary px-1' : 'btn-outline-secondary'}`} onClick={() => void openLeg(i)}>{transfer ? '환승 변경' : '구간 변경'}</button>
                     </div>
 
                     {activeLeg === i && (
@@ -1428,7 +1525,8 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                         {!legLoading && legOptions.map((o, k) => {
                           const os = optionSummary(o)
                           return (
-                            <div key={k} className={`border rounded p-1 mb-1 ${violationsOf(o).length ? 'border-danger' : ''}`}>
+                            <div key={k} className={`route-cand-card rounded p-1 mb-1 ${violationsOf(o).length ? 'border-danger' : ''}`}
+                              style={{ border: `1px solid ${violationsOf(o).length ? '#dc3545' : optionColor(k) + '66'}`, borderLeft: `4px solid ${optionColor(k)}`, background: optionColor(k) + '0d' }}>
                               <div className="d-flex justify-content-between align-items-start gap-2">
                                 <div className="small">
                                   <b>{o.label || `대안 ${k + 1}`}</b> · {formatDuration(os.total)}
@@ -1652,7 +1750,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
 
                   {i < chain.legs.length - 1 && (
                     <>
-                      <div className="border rounded p-2 mb-1" style={{ background: activeNode === i + 1 ? '#eefaf2' : undefined }}>
+                      <div className="mb-1" style={{ background: activeNode === i + 1 ? '#eefaf2' : 'transparent', border: '1px dashed #ced4da', borderRadius: 8, padding: '4px 8px' }}>
                         <div className="d-flex justify-content-between align-items-start gap-2">
                           <div className="small">
                             <div className="fw-bold">📍 {chain.legs[i].to}</div>
@@ -1759,7 +1857,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                     </>
                   )}
                 </div>
-              ))}
+              )})}
 
               {!!chain.legs.length && (
                 <div className="text-center my-1">
@@ -1814,7 +1912,7 @@ export default function RouteEditorModal({ schedule, targetArrival, onClose, onS
                 </div>
               )}
 
-              <div className="d-flex gap-2 mt-3 flex-wrap">
+              <div className="route-actions d-flex gap-2 mt-3 flex-wrap">
                 <button className="btn btn-sm btn-success flex-fill" onClick={() => void save()} disabled={saving}>
                   {saving ? '저장 중...' : '저장'}
                 </button>

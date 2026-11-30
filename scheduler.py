@@ -308,7 +308,20 @@ def run_gbis_sync_scheduler(app):
         routes, stops = _status()
         return routes < 200 or stops < 15000
 
-    def _sync():
+    def _sync(full=False):
+        import sys
+        # 1) TAGO 노선정보 (10,000/일, GBIS 한도와 별도) — 우선 적재
+        try:
+            from scripts.import_tago_bus import main as tago_ingest
+            _argv = sys.argv
+            sys.argv = ['import_tago_bus'] + (['--force-list'] if full else [])
+            try:
+                tago_ingest()
+            finally:
+                sys.argv = _argv
+        except Exception as e:
+            print(f'[TAGO] 자동 적재 실패: {e}')
+        # 2) GBIS (1,000/일) — TAGO에 없는 노선 보충
         try:
             from scripts.ingest_gbis_routes import main as ingest
             ingest()
@@ -319,13 +332,18 @@ def run_gbis_sync_scheduler(app):
     if _need():
         _sync()
 
-    # 한도에 걸려도 포기하지 않고 30분마다 재시도 (한도는 자정에 초기화)
+    # 30분마다 부족분 재시도 + 24시간마다 전체 보충(누락 노선 채우기)
+    last_full = _t.time()
     while True:
         _t.sleep(30 * 60)
-        if _need():
-            r, st = _status()
-            print(f'[GBIS] 자동 보충 재시도 (노선 {r} · 정류장 {st})')
-            _sync()
+        r, st = _status()
+        need = (r < 200 or st < 15000)
+        full_due = (_t.time() - last_full) >= 24 * 3600
+        if need or full_due:
+            print(f'[GBIS] 자동 보충 {"(정기)" if full_due else "(부족)"} — 노선 {r} · 정류장 {st}')
+            _sync(full=full_due)
+            if full_due:
+                last_full = _t.time()
 
 
 def purge_app_data(app):

@@ -16,7 +16,7 @@ from models import db, GbisRoute, GbisRouteStop
 from services import gbis_route as gb
 from services import yangpyeong_bus as yb
 
-YP = (37.35, 37.70, 127.27, 127.85)  # 양평 대략 경계
+YP = (37.18, 37.70, 127.27, 127.85)  # 양평 + 여주 커버리지
 
 
 def in_yp(lat, lng):
@@ -109,7 +109,8 @@ def main():
                     if not stops:
                         continue
                 hit = sum(1 for s in stops if in_yp(s['lat'], s['lng']))
-                if r.get('region') != '양평' and hit < 1:
+                _reg = r.get('region') or ''
+                if ('양평' not in _reg and '여주' not in _reg) and hit < 1:
                     continue
                 row = upsert_route(r)
                 GbisRouteStop.query.filter_by(route_id=r['route_id']).delete()

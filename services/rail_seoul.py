@@ -31,6 +31,7 @@ RAIL_STATIONS = list(STATIONS) + [
     {'name': '도심역', 'lat': 37.5797, 'lng': 127.2775},
     {'name': '덕소역', 'lat': 37.5868, 'lng': 127.2085},
     {'name': '구리역', 'lat': 37.6034, 'lng': 127.1437},
+    {'name': '여주역', 'lat': 37.2825, 'lng': 127.6290},   # 경강선
 ]
 STATION_NAMES = [s['name'] for s in RAIL_STATIONS]
 
@@ -138,6 +139,8 @@ def _hm_min(t):
 
 
 def _line_name(train, station):
+    if station == '여주역':
+        return '경강선'
     if station in STATION_NAMES:
         return '경의중앙선'
     return train.get('grade') or '전철'

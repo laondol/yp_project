@@ -26,14 +26,40 @@ BOARD_BUFFER_MIN = 10  # 정류장 도착 후 권장 여유(분)
 MIN_TRANSFER_MIN = 2    # 최소 환승 여유
 CACHE_SEC = 3600
 
-# 양평군 대략 경계
-YP_BOUNDS = (37.35, 37.70, 127.27, 127.85)
+# 커버리지: 양평군 + 여주시 (연결 회랑 포함)
+YP_BOUNDS = (37.35, 37.70, 127.27, 127.85)   # 양평
+YJ_BOUNDS = (37.18, 37.46, 127.42, 127.78)   # 여주
+COVERAGE_BOUNDS = (min(YP_BOUNDS[0], YJ_BOUNDS[0]), max(YP_BOUNDS[1], YJ_BOUNDS[1]),
+                   min(YP_BOUNDS[2], YJ_BOUNDS[2]), max(YP_BOUNDS[3], YJ_BOUNDS[3]))
 
 _lock = threading.Lock()
 _cache = {'at': 0.0, 'graph': None}
 _plan_mem = {}
 _PLAN_TTL = 300
 _PLAN_MAX = 150
+
+
+def _region_for(origin, dest, keys, stops):
+    """노선의 지역명 (여주/양평/이천) — 기점·종점명 우선, 없으면 정류소 다수결"""
+    for txt in (origin, dest):
+        for g in ('여주', '양평', '이천'):
+            if g in (txt or ''):
+                return g
+    yj = yp = 0
+    for k in keys:
+        st = stops.get(k) or {}
+        la, lo = st.get('lat'), st.get('lng')
+        if la is None or lo is None:
+            continue
+        if 37.18 <= la <= 37.42 and 127.50 <= lo <= 127.72:
+            yj += 1
+        if 37.42 <= la <= 37.62 and 127.27 <= lo <= 127.55:
+            yp += 1
+    if yj > yp:
+        return '여주'
+    if yp > yj:
+        return '양평'
+    return ''
 
 
 def stop_key(s):
@@ -66,12 +92,19 @@ def haversine_km(lat1, lng1, lat2, lng2):
         return 0.0
 
 
-def in_yangpyeong(lat, lng):
+def in_coverage(lat, lng):
+    """양평+여주 커버리지 안인지"""
     try:
         la, lo = float(lat), float(lng)
     except Exception:
         return False
-    return YP_BOUNDS[0] <= la <= YP_BOUNDS[1] and YP_BOUNDS[2] <= lo <= YP_BOUNDS[3]
+    b = COVERAGE_BOUNDS
+    return b[0] <= la <= b[1] and b[2] <= lo <= b[3]
+
+
+def in_yangpyeong(lat, lng):
+    """(하위 호환) 커버리지 판정"""
+    return in_coverage(lat, lng)
 
 
 def _times(s):
@@ -250,6 +283,7 @@ def _build_from_gbis():
             ri = len(routes)
             routes.append({
                 'no': rt.route_name or '-',
+                'region': _region_for(origin_name, dest_name, keys, stops),
                 'keys': keys,
                 'pos': pos,
                 'cum': cum,
@@ -352,6 +386,7 @@ def _build_from_odcloud():
             'km': round(sum(seg_km), 1),
             'origin': row.get('기점') or '',
             'dest': row.get('종점') or '',
+            'region': _region_for(row.get('기점') or '', row.get('종점') or '', keys, stops),
             'source': 'odcloud',
         })
         for k in set(keys):
@@ -558,9 +593,11 @@ def _schedule(graph, path, deadline, o_walk, d_walk, o_name, d_name):
                 dist_km += r['km'] / max(1, len(r['keys']) - 1)
     dist_km += (o_walk + d_walk) / 60.0 * WALK_KMH
 
+    _region = legs[0]['route'].get('region') or ''
     return {
         'steps': steps,
         'total_min': total,
+        'region': _region,
         'departure': _hm(departure),
         'arrival': _hm(arrival),
         'distance_km': round(dist_km, 1),
@@ -570,7 +607,7 @@ def _schedule(graph, path, deadline, o_walk, d_walk, o_name, d_name):
         'time_source': 'timetable',
         'transfers': transfers,
         'walk_min': walk_total,
-        'note': '양평 버스 시간표 기반 자체 계산',
+        'note': (f'{_region} 버스 시간표 기반 자체 계산' if _region else '버스 시간표 기반 자체 계산'),
         'signature': '>'.join(f"{l['route']['no']}:{l['from_key']}>{l['to_key']}" for l in legs),
     }
 
