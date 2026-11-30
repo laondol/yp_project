@@ -936,12 +936,13 @@ def api_admin_usage():
         SELECT COUNT(*) AS requests,
                COUNT(DISTINCT user_id) AS users,
                COUNT(DISTINCT ip) AS ips,
-               MAX(created_at) AS last_at
+               to_char(MAX(created_at), 'YYYY-MM-DD HH24:MI:SS') AS last_at
         FROM app_access_log WHERE created_at >= :since
     ''', since=since)[0]
 
     top_users = rows('''
-        SELECT a.user_id, COUNT(*) AS requests, MAX(a.created_at) AS last_at,
+        SELECT a.user_id, COUNT(*) AS requests,
+               to_char(MAX(a.created_at), 'YYYY-MM-DD HH24:MI:SS') AS last_at,
                u.real_name, u.username, u.town, u.village, u.role
         FROM app_access_log a LEFT JOIN "user" u ON u.id = a.user_id
         WHERE a.created_at >= :since AND a.user_id IS NOT NULL
@@ -951,7 +952,7 @@ def api_admin_usage():
 
     top_ips = rows('''
         SELECT ip, COUNT(*) AS requests, COUNT(DISTINCT user_id) AS users,
-               MAX(created_at) AS last_at
+               to_char(MAX(created_at), 'YYYY-MM-DD HH24:MI:SS') AS last_at
         FROM app_access_log WHERE created_at >= :since AND ip <> ''
         GROUP BY ip ORDER BY requests DESC LIMIT 30
     ''', since=since)
@@ -965,7 +966,8 @@ def api_admin_usage():
     ''', since=since)
 
     recent = rows('''
-        SELECT a.created_at, a.user_id, a.ip, a.method, a.path, a.status,
+        SELECT to_char(a.created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at,
+               a.user_id, a.ip, a.method, a.path, a.status,
                u.real_name, u.username
         FROM app_access_log a LEFT JOIN "user" u ON u.id = a.user_id
         WHERE a.created_at >= :since

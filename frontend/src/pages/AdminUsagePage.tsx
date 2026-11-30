@@ -19,10 +19,16 @@ interface UsageData {
   server_time: string
 }
 
+function parseLocal(v?: string | null): Date | null {
+  if (!v) return null
+  const d = new Date(String(v).replace(' ', 'T'))
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
 function fmt(v?: string | null): string {
   if (!v) return '-'
-  const d = new Date(v)
-  if (Number.isNaN(d.getTime())) return String(v)
+  const d = parseLocal(v)
+  if (!d) return String(v)
   const now = Date.now()
   const diff = Math.floor((now - d.getTime()) / 60000)
   if (diff >= 0 && diff < 1) return '방금'
