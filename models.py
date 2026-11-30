@@ -1887,3 +1887,16 @@ class AppAccessLog(db.Model):
     status = db.Column(db.Integer, default=0)
     ua = db.Column(db.String(300), default='')
     created_at = db.Column(db.DateTime, default=datetime.now, index=True)
+
+
+class IpGeoCache(db.Model):
+    """IP 접속 지역 캐시 (ip-api.com, 7일)"""
+    __tablename__ = 'ip_geo_cache'
+    id = db.Column(db.BigInteger, primary_key=True)
+    ip = db.Column(db.String(64), unique=True, index=True)
+    country = db.Column(db.String(80), default='')
+    region = db.Column(db.String(80), default='')
+    city = db.Column(db.String(80), default='')
+    org = db.Column(db.String(120), default='')
+    timezone = db.Column(db.String(64), default='')
+    updated_at = db.Column(db.DateTime, default=datetime.now, index=True)

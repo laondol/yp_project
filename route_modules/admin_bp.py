@@ -17,6 +17,16 @@ def _serve_spa():
 def _is_admin_or_leader():
     return session.get('role') in ('leader', 'admin')
 
+
+def _iso_kst(value):
+    """서버의 KST 벽시계 문자열을 표준시 오프셋이 포함된 ISO 문자열로 변환"""
+    if not value:
+        return value
+    s = str(value)
+    if len(s) == 19 and s[4] == '-' and s[10] == ' ':
+        return s.replace(' ', 'T') + '+09:00'
+    return s
+
 def _has_managed_page(page_key):
     mp_str = session.get('managed_pages') or ''
     if not mp_str:
@@ -980,6 +990,27 @@ def api_admin_usage():
         GROUP BY path ORDER BY requests DESC LIMIT 20
     ''', since=since)
 
+    # 표준시(KST +09:00) 오프셋을 명시해 브라우저 시간대와 무관하게 정확히 표시
+    for row in [summary] + top_users + top_ips + recent:
+        for key in ('last_at', 'created_at'):
+            if key in row:
+                row[key] = _iso_kst(row[key])
+
+    # 접속 지역 (IP → 국가/지역/도시/시간대)
+    try:
+        from services import ip_geo
+        geo = ip_geo.lookup_many([r.get('ip') for r in top_ips] + [r.get('ip') for r in recent])
+        for r in top_ips:
+            g = geo.get(r.get('ip')) or {}
+            r['location'] = ip_geo.location_text(g)
+            r['tz'] = g.get('tz') or ''
+        for r in recent:
+            g = geo.get(r.get('ip')) or {}
+            r['location'] = ip_geo.location_text(g)
+            r['tz'] = g.get('tz') or ''
+    except Exception:
+        pass
+
     # 90일 보관: 가끔 오래된 로그 정리
     try:
         import random
@@ -997,5 +1028,7 @@ def api_admin_usage():
         'hourly': hourly,
         'recent': recent,
         'pages': pages,
-        'server_time': _dt.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'server_time': _dt.now().strftime('%Y-%m-%dT%H:%M:%S+09:00'),
+        'server_utc': _dt.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'server_kst': (_dt.utcnow() + _td(hours=9)).strftime('%Y-%m-%dT%H:%M:%S+09:00'),
     })
