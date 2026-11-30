@@ -257,7 +257,7 @@ export default function AdminUsagePage() {
                   <div className="fw-bold mb-2">접속 IP</div>
                   <div className="table-responsive" style={{ maxHeight: 300, overflow: 'auto' }}>
                     <table className="table table-sm mb-0">
-                      <thead className="table-light"><tr><th>IP</th><th>지역</th><th className="text-end">요청</th><th className="text-end">사용자</th><th className="text-end">마지막 (현지/내)</th></tr></thead>
+                      <thead className="table-light"><tr><th>IP</th><th>지역</th><th className="text-end">요청</th><th className="text-end">사용자</th><th className="text-end">마지막 (접속지 시간)</th></tr></thead>
                       <tbody>
                         {data.top_ips.map(ip => (
                           <tr key={ip.ip}>
@@ -266,8 +266,10 @@ export default function AdminUsagePage() {
                             <td className="text-end fw-semibold">{ip.requests.toLocaleString()}</td>
                             <td className="text-end small">{ip.users}</td>
                             <td className="text-end small text-muted text-nowrap">
-                              {ip.tz ? fmtZone(ip.last_at, ip.tz) : '-'}
-                              <div style={{ fontSize: 10 }}>{fmt(ip.last_at)}</div>
+                              <div>{fmtZone(ip.last_at, ip.tz || viewerZone())}</div>
+                              {ip.tz && ip.tz !== viewerZone() && (
+                                <div style={{ fontSize: 10 }}>내 시간 {fmt(ip.last_at)}</div>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -321,14 +323,14 @@ export default function AdminUsagePage() {
               <div className="fw-bold mb-2">최근 접속</div>
               <div className="table-responsive" style={{ maxHeight: 320, overflow: 'auto' }}>
                 <table className="table table-sm mb-0">
-                  <thead className="table-light"><tr><th>시각 (내 시간대)</th><th>사용자</th><th>IP</th><th>지역</th><th>경로</th><th className="text-end">상태</th></tr></thead>
+                  <thead className="table-light"><tr><th>접속지 시간</th><th>사용자</th><th>IP</th><th>지역</th><th>경로</th><th className="text-end">상태</th></tr></thead>
                   <tbody>
                     {data.recent.map((r, i) => (
                       <tr key={i}>
                         <td className="small text-muted text-nowrap">
-                          {fmt(r.created_at)}
+                          <div>{fmtZone(r.created_at, r.tz || viewerZone())}</div>
                           {r.tz && r.tz !== viewerZone() && (
-                            <div style={{ fontSize: 10 }}>현지 {fmtZone(r.created_at, r.tz)}</div>
+                            <div style={{ fontSize: 10 }}>내 시간 {fmt(r.created_at)}</div>
                           )}
                         </td>
                         <td className="small">{r.user_id ? userName(r) : <span className="text-muted">비로그인</span>}</td>
