@@ -542,7 +542,7 @@ def log_app_access(resp):
         with db.engine.begin() as conn:
             conn.execute(_sa_text(
                 'INSERT INTO app_access_log (user_id, ip, method, path, status, ua, created_at) '
-                'VALUES (:u, :i, :m, :p, :s, :a, (now() at time zone \'utc\'))'),
+                'VALUES (:u, :i, :m, :p, :s, :a, now())'),
                 {'u': uid, 'i': ip[:64], 'm': request.method[:8],
                  'p': path[:200], 's': resp.status_code, 'a': ua})
     except Exception as e:
