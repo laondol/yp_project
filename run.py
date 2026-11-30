@@ -2,7 +2,7 @@ import os
 from datetime import datetime
 from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
-from flask import Flask, send_file, send_from_directory, request, jsonify
+from flask import Flask, send_file, send_from_directory, request, jsonify, session
 from flask_migrate import Migrate
 from config import Config
 from models import db, User
@@ -517,6 +517,41 @@ def spa_fallback(path):
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         return resp
     return 'Not Found', 404
+
+_ACCESS_SKIP = (
+    '/static', '/assets', '/favicon', '/robots.txt', '/manifest',
+    '/api/user/notification-summary', '/api/bot/schedule/reminders',
+    '/api/admin/usage', '/health', '/api/health', '/favicon.ico',
+)
+
+
+@app.after_request
+def log_app_access(resp):
+    """관리자 사용량 모니터링용 접속 로그 (정적/폴링 제외)"""
+    try:
+        if request.method == 'OPTIONS':
+            return resp
+        path = request.path or ''
+        if path.startswith(_ACCESS_SKIP):
+            return resp
+        fwd = request.headers.get('X-Forwarded-For') or ''
+        ip = fwd.split(',')[0].strip() or (request.remote_addr or '')
+        uid = session.get('user_id')
+        ua = (request.headers.get('User-Agent') or '')[:300]
+        from sqlalchemy import text as _sa_text
+        with db.engine.begin() as conn:
+            conn.execute(_sa_text(
+                'INSERT INTO app_access_log (user_id, ip, method, path, status, ua, created_at) '
+                'VALUES (:u, :i, :m, :p, :s, :a, now())'),
+                {'u': uid, 'i': ip[:64], 'm': request.method[:8],
+                 'p': path[:200], 's': resp.status_code, 'a': ua})
+    except Exception as e:
+        try:
+            print('[ACCESS LOG]', e)
+        except Exception:
+            pass
+    return resp
+
 
 @app.after_request
 def security_headers(resp):

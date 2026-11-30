@@ -58,7 +58,10 @@ export default function AdminDashboard() {
     <div className="px-0 px-md-2">
       <div className="card border-0 shadow-sm" style={{ borderRadius: 16 }}>
         <div className="card-body p-4">
-          <h5 className="fw-bold mb-4">📋 게시글 관리</h5>
+          <div className="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+            <h5 className="fw-bold mb-0">📋 게시글 관리</h5>
+            <a className="btn btn-sm btn-outline-success" href="/admin/usage">📊 접속 모니터링</a>
+          </div>
             {loading ? (
               <Loading />
             ) : error ? (

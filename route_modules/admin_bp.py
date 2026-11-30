@@ -913,3 +913,87 @@ def admin_bus_stop_map():
     rows = BusStopMap.query.order_by(BusStopMap.city_code, BusStopMap.name).all()
     return jsonify({'items': [{'city_code': r.city_code, 'node_id': r.node_id,
                                'name': r.name, 'lat': r.lat, 'lng': r.lng} for r in rows]})
+
+@admin_bp.route('/api/admin/usage')
+def api_admin_usage():
+    """사이트 접속 모니터링 — 사용자별/시간대별 사용량"""
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 부족'}), 403
+    from datetime import datetime as _dt, timedelta as _td
+    from sqlalchemy import text as _t
+
+    try:
+        days = int(request.args.get('days', 7))
+    except Exception:
+        days = 7
+    days = max(1, min(90, days))
+    since = _dt.now() - _td(days=days)
+
+    def rows(sql, **params):
+        return [dict(r._mapping) for r in db.session.execute(_t(sql), params).fetchall()]
+
+    summary = rows('''
+        SELECT COUNT(*) AS requests,
+               COUNT(DISTINCT user_id) AS users,
+               COUNT(DISTINCT ip) AS ips,
+               MAX(created_at) AS last_at
+        FROM app_access_log WHERE created_at >= :since
+    ''', since=since)[0]
+
+    top_users = rows('''
+        SELECT a.user_id, COUNT(*) AS requests, MAX(a.created_at) AS last_at,
+               u.real_name, u.username, u.town, u.village, u.role
+        FROM app_access_log a LEFT JOIN "user" u ON u.id = a.user_id
+        WHERE a.created_at >= :since AND a.user_id IS NOT NULL
+        GROUP BY a.user_id, u.real_name, u.username, u.town, u.village, u.role
+        ORDER BY requests DESC LIMIT 30
+    ''', since=since)
+
+    top_ips = rows('''
+        SELECT ip, COUNT(*) AS requests, COUNT(DISTINCT user_id) AS users,
+               MAX(created_at) AS last_at
+        FROM app_access_log WHERE created_at >= :since AND ip <> ''
+        GROUP BY ip ORDER BY requests DESC LIMIT 30
+    ''', since=since)
+
+    hourly = rows('''
+        SELECT to_char(date_trunc('hour', created_at), 'MM-DD HH24:00') AS hour,
+               COUNT(*) AS requests, COUNT(DISTINCT user_id) AS users
+        FROM app_access_log
+        WHERE created_at >= GREATEST(:since, now() - interval '48 hours')
+        GROUP BY 1 ORDER BY 1
+    ''', since=since)
+
+    recent = rows('''
+        SELECT a.created_at, a.user_id, a.ip, a.method, a.path, a.status,
+               u.real_name, u.username
+        FROM app_access_log a LEFT JOIN "user" u ON u.id = a.user_id
+        WHERE a.created_at >= :since
+        ORDER BY a.id DESC LIMIT 60
+    ''', since=since)
+
+    pages = rows('''
+        SELECT path, COUNT(*) AS requests
+        FROM app_access_log WHERE created_at >= :since
+        GROUP BY path ORDER BY requests DESC LIMIT 20
+    ''', since=since)
+
+    # 90일 보관: 가끔 오래된 로그 정리
+    try:
+        import random
+        if random.random() < 0.2:
+            db.session.execute(_t("DELETE FROM app_access_log WHERE created_at < now() - interval '90 days'"))
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+    return jsonify({
+        'days': days,
+        'summary': summary,
+        'top_users': top_users,
+        'top_ips': top_ips,
+        'hourly': hourly,
+        'recent': recent,
+        'pages': pages,
+        'server_time': _dt.now().strftime('%Y-%m-%d %H:%M:%S'),
+    })

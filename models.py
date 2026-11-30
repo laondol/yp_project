@@ -1874,3 +1874,16 @@ class GbisRouteStop(db.Model):
     lat = db.Column(db.Float)
     lng = db.Column(db.Float)
     __table_args__ = (db.UniqueConstraint('route_id', 'seq', name='uq_gbis_route_stop'),)
+
+
+class AppAccessLog(db.Model):
+    """사이트 접속 로그 — 관리자 사용량 모니터링 (90일 보관)"""
+    __tablename__ = 'app_access_log'
+    id = db.Column(db.BigInteger, primary_key=True)
+    user_id = db.Column(db.BigInteger, index=True)
+    ip = db.Column(db.String(64), index=True)
+    method = db.Column(db.String(8), default='')
+    path = db.Column(db.String(200), default='', index=True)
+    status = db.Column(db.Integer, default=0)
+    ua = db.Column(db.String(300), default='')
+    created_at = db.Column(db.DateTime, default=datetime.now, index=True)

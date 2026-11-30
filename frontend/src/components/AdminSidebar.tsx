@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 
 const MENUS = [
   { path: '/admin', label: '대시보드', icon: '🏠' },
+  { path: '/admin/usage', label: '사용분석', icon: '📊' },
   { path: '/admin/users', label: '회원관리', icon: '👥' },
   { path: '/admin/news', label: '소식관리', icon: '📰' },
   { path: '/admin/share-reports', label: '공유관리', icon: '📍' },

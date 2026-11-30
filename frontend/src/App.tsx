@@ -40,6 +40,7 @@ import ConstructionPage from './pages/ConstructionPage'
 import HeritageDetailPage from './pages/HeritageDetailPage'
 import SchedulePage from './pages/SchedulePage'
 import AdminDashboard from './pages/AdminDashboard'
+import AdminUsagePage from './pages/AdminUsagePage'
 import AdminUsers from './pages/AdminUsers'
 import AdminNews from './pages/AdminNews'
 import YardPage from './pages/YardPage'
@@ -280,6 +281,7 @@ export default function App() {
             <Route path="/my/did" element={<ProtectedRoute><MyDID /></ProtectedRoute>} />
             <Route path="/did/claim" element={<ProtectedRoute><DIDClaimPage /></ProtectedRoute>} />
             <Route path="/admin" element={<ProtectedRoute><AdminDashboard /></ProtectedRoute>} />
+            <Route path="/admin/usage" element={<RoleRoute roles={['admin', 'leader']}><AdminUsagePage /></RoleRoute>} />
             <Route path="/admin/users" element={<ProtectedRoute><AdminUsers /></ProtectedRoute>} />
             <Route path="/admin/news" element={<ProtectedRoute><AdminNews /></ProtectedRoute>} />
             <Route path="/admin/news/create" element={<ProtectedRoute><AdminNewsEdit /></ProtectedRoute>} />
