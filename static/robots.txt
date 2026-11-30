@@ -3,5 +3,7 @@ Allow: /
 Disallow: /admin/
 Disallow: /api/
 Disallow: /yard
+Disallow: /login
+Disallow: /register
 
 Sitemap: https://unocum.kr/sitemap.xml

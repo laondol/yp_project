@@ -518,10 +518,15 @@ def spa_fallback(path):
         return resp
     return 'Not Found', 404
 
+@app.route('/healthz')
+def healthz():
+    return 'ok', 200
+
+
 _ACCESS_SKIP = (
     '/static', '/assets', '/favicon', '/robots.txt', '/manifest',
     '/api/user/notification-summary', '/api/bot/schedule/reminders',
-    '/api/admin/usage', '/health', '/api/health', '/favicon.ico',
+    '/api/admin/usage', '/health', '/healthz', '/api/health', '/favicon.ico',
 )
 
 
