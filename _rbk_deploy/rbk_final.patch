@@ -1,9 +1,9 @@
 diff --git a/DEPLOY_FINAL.md b/DEPLOY_FINAL.md
 new file mode 100644
-index 0000000..dcc3f51
+index 0000000..4fd2d0d
 --- /dev/null
 +++ b/DEPLOY_FINAL.md
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,214 @@
 +# 최종 배포 (rbk + unocum, 저장소 분리)
 +
 +> 사이트별 GitHub 저장소를 따로 사용한다.
@@ -187,6 +187,8 @@ index 0000000..dcc3f51
 +   - 조국 비밀번호로 로그인
 +4. 마이페이지 → “통합회원으로 전환” 동작
 +5. 조국 로그인 후 “유노쿰으로 이동” / unocum의 조국 이동 SSO 동작
++6. **unocum 계정으로 처음 SSO 로그인** → `/rebuild/onboarding`에서 이름·주소 제출 → 지역위원장 메일 발송
++   - 온라인 승인(읽기) / 오프라인 승인(쓰기·동의·투표)
 +
 +### 문제 시 롤백
 +
@@ -216,6 +218,26 @@ index 0000000..dcc3f51
 +```
 +
 +- 서버는 `/home/ubuntu/rwp`에서 `git pull origin main` 후 `rsync`로 `/home/ubuntu/rbk`에 반영
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 365d5ed..111b802 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -56,6 +56,7 @@ import JogukMeetingMinutesPage from './pages/JogukMeetingMinutesPage'
+ import JogukCommitteePage from './pages/JogukCommitteePage'
+ import JogukCouncilPage from './pages/JogukCouncilPage'
+ import JogukMyPage from './pages/JogukMyPage'
++import JogukOnboardingPage from './pages/JogukOnboardingPage'
+ import JogukGroupsPage from './pages/JogukGroupsPage'
+ import YardEditPage from './pages/YardEditPage'
+ import AdminYard from './pages/AdminYard'
+@@ -195,6 +196,7 @@ export default function App() {
+             <Route path="/rebuild" element={<JogukHomePage />} />
+             <Route path="/rebuild/member" element={<JogukMemberPage />} />
+             <Route path="/rebuild/mypage" element={<JogukMyPage />} />
++            <Route path="/rebuild/onboarding" element={<JogukOnboardingPage />} />
+             <Route path="/rebuild/groups" element={<JogukGroupsPage />} />
+             <Route path="/rebuild/candidates" element={<JogukCandidatesPage />} />
+             <Route path="/rebuild/meetings" element={<JogukMeetingsPage />} />
 diff --git a/frontend/src/pages/JogukMemberPage.tsx b/frontend/src/pages/JogukMemberPage.tsx
 index 3c97aa5..423fe20 100644
 --- a/frontend/src/pages/JogukMemberPage.tsx
@@ -424,8 +446,234 @@ index 2a2a82e..4876952 100644
        <div className="border rounded-3 bg-white p-3 mb-3">
          <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
            <div>
+diff --git a/frontend/src/pages/JogukOnboardingPage.tsx b/frontend/src/pages/JogukOnboardingPage.tsx
+new file mode 100644
+index 0000000..b65ccda
+--- /dev/null
++++ b/frontend/src/pages/JogukOnboardingPage.tsx
+@@ -0,0 +1,172 @@
++import { useEffect, useState } from 'react'
++import { jget, jpost } from '../lib/joguk'
++import JogukShell from './JogukShell'
++
++interface Village { si: string; town: string; village: string; full: string }
++
++export default function JogukOnboardingPage() {
++  const [loading, setLoading] = useState(true)
++  const [villages, setVillages] = useState<Village[]>([])
++  const [name, setName] = useState('')
++  const [address, setAddress] = useState('')
++  const [addressDetail, setAddressDetail] = useState('')
++  const [partyMember, setPartyMember] = useState(true)
++  const [agreePrivacy, setAgreePrivacy] = useState(false)
++  const [agreeSensitive, setAgreeSensitive] = useState(false)
++  const [agreeTransfer, setAgreeTransfer] = useState(false)
++  const [agreeOverseas, setAgreeOverseas] = useState(false)
++  const [agreeOffline, setAgreeOffline] = useState(false)
++  const [agreeAge, setAgreeAge] = useState(false)
++  const [err, setErr] = useState('')
++  const [msg, setMsg] = useState('')
++  const [busy, setBusy] = useState(false)
++
++  useEffect(() => {
++    let alive = true
++    jget('/api/rebuild/me').then(d => {
++      if (!alive) return
++      const acc = d?.account || null
++      if (!acc) { window.location.href = '/rebuild/member'; return }
++      if (acc.profile_submitted) { window.location.href = '/rebuild'; return }
++    }).catch(() => {
++      if (alive) window.location.href = '/rebuild/member'
++    }).finally(() => { if (alive) setLoading(false) })
++    jget('/api/rebuild/villages').then(d => {
++      if (alive) setVillages(d?.items || [])
++    }).catch(() => {})
++    return () => { alive = false }
++  }, [])
++
++  const autoFillAddress = () => {
++    const v = address.trim()
++    if (!v) return
++    const exact = villages.filter(x => x.village === v || x.full === v)
++    if (exact.length === 1) setAddress(exact[0].full)
++  }
++
++  const submit = async () => {
++    setErr(''); setMsg('')
++    if (!partyMember) { setErr('조국혁신당 당원 확인에 체크해 주세요.'); return }
++    if (!name.trim()) { setErr('이름을 입력해 주세요.'); return }
++    if (!address.trim()) { setErr('주소의 리를 입력해 주세요.'); return }
++    if (!agreePrivacy || !agreeSensitive || !agreeTransfer ||
++        !agreeOverseas || !agreeOffline || !agreeAge) {
++      setErr('필수 동의 항목을 모두 확인해 주세요.')
++      return
++    }
++    setBusy(true)
++    try {
++      const d = await jpost('/api/rebuild/onboarding', {
++        name: name.trim(),
++        address: address.trim(),
++        address_detail: addressDetail.trim(),
++        party_member: partyMember,
++        agree_privacy: agreePrivacy,
++        agree_sensitive: agreeSensitive,
++        agree_transfer: agreeTransfer,
++        agree_overseas: agreeOverseas,
++        agree_offline: agreeOffline,
++        agree_age: agreeAge,
++      })
++      if (d?.status !== 'ok') { setErr(d?.msg || '제출하지 못했습니다.'); return }
++      setMsg(d.msg || '이름·주소를 지역위원장에게 전달했습니다.')
++    } catch (e: any) {
++      setErr(e?.message || '제출하지 못했습니다.')
++    } finally {
++      setBusy(false)
++    }
++  }
++
++  if (loading) {
++    return (
++      <JogukShell activeMenu="member">
++        <div className="text-center py-5"><div className="spinner-border text-success" /></div>
++      </JogukShell>
++    )
++  }
++
++  if (msg) {
++    return (
++      <JogukShell activeMenu="member">
++        <div className="border rounded-3 bg-white p-4 text-center" style={{ maxWidth: 640, margin: '0 auto' }}>
++          <div className="fw-bold fs-5 mb-2">제출 완료</div>
++          <p className="text-muted small mb-3">{msg}</p>
++          <div className="alert alert-light border small text-start">
++            · <b>온라인 승인</b> 후 게시판 읽기가 가능합니다.<br />
++            · <b>오프라인 승인</b>(대면 확인) 후 글쓰기·동의·투표가 가능합니다.<br />
++            · 이름·주소는 서버에 저장되지 않고 지역위원장 메일로만 전달됩니다.
++          </div>
++          <a className="btn btn-success" href="/rebuild">홈으로</a>
++        </div>
++      </JogukShell>
++    )
++  }
++
++  return (
++    <JogukShell activeMenu="member">
++      <div className="border rounded-3 bg-white p-3 p-lg-4" style={{ maxWidth: 640, margin: '0 auto' }}>
++        <h5 className="fw-bold mb-2">이름·주소 제출</h5>
++        <p className="text-muted small mb-3">
++          함께사는양평 계정으로 처음 로그인하셨습니다.<br />
++          지역위원장이 당원 명부와 대조할 수 있도록 이름·주소를 제출해 주세요.<br />
++          이름·주소는 <b>서버에 저장되지 않고</b> 지역위원장 메일로만 전달됩니다.
++        </p>
++
++        <label className="d-flex gap-2 align-items-start small fw-semibold border rounded p-2 mb-2" style={{ background: '#f8f9fa' }}>
++          <input type="checkbox" className="mt-1" checked={partyMember} onChange={e => setPartyMember(e.target.checked)} />
++          <span>조국혁신당 당원입니다. (당원 확인을 위해 이름·주소를 제출합니다)</span>
++        </label>
++
++        {partyMember && (
++          <>
++            <input className="form-control mb-2" placeholder="이름 (서버에 저장되지 않음)"
++              value={name} onChange={e => setName(e.target.value)} />
++            <input className="form-control mb-1" list="joguk-onboard-village-list"
++              placeholder="주소 (리 단위 입력, 예: 양근리)" value={address}
++              onChange={e => setAddress(e.target.value)} onBlur={autoFillAddress} />
++            <datalist id="joguk-onboard-village-list">
++              {villages.map(v => <option key={v.full} value={v.full} />)}
++            </datalist>
++            <div className="small text-muted mb-1">리 이름만 입력해도 시·군·읍면이 자동으로 붙습니다.</div>
++            <input className="form-control mb-3" placeholder="상세 주소 (예: 123-4, ○○빌라 101호)"
++              value={addressDetail} onChange={e => setAddressDetail(e.target.value)} />
++          </>
++        )}
++
++        <div className="border rounded p-2 mb-3" style={{ background: '#f8f9fa' }}>
++          <div className="small fw-bold mb-1">동의 (필수)</div>
++          <label className="d-flex gap-2 align-items-start small mb-1">
++            <input type="checkbox" className="mt-1" checked={agreePrivacy} onChange={e => setAgreePrivacy(e.target.checked)} />
++            <span>개인정보 수집·이용에 동의합니다. (이메일·게시판 운영 목적)</span>
++          </label>
++          <label className="d-flex gap-2 align-items-start small mb-1">
++            <input type="checkbox" className="mt-1" checked={agreeSensitive} onChange={e => setAgreeSensitive(e.target.checked)} />
++            <span>민감정보(정치적 견해·당원 여부) 처리에 동의합니다.</span>
++          </label>
++          <label className="d-flex gap-2 align-items-start small mb-1">
++            <input type="checkbox" className="mt-1" checked={agreeTransfer} onChange={e => setAgreeTransfer(e.target.checked)} />
++            <span>이름·주소가 위원장 이메일로 전달되는 것에 동의합니다. (서버 미저장)</span>
++          </label>
++          <label className="d-flex gap-2 align-items-start small mb-1">
++            <input type="checkbox" className="mt-1" checked={agreeOverseas} onChange={e => setAgreeOverseas(e.target.checked)} />
++            <span>개인정보 <b>국외 이전</b>에 동의합니다. (위원장 메일이 Gmail이라 이름·주소가 미국 Google로 전송됩니다)</span>
++          </label>
++          <label className="d-flex gap-2 align-items-start small mb-1">
++            <input type="checkbox" className="mt-1" checked={agreeOffline} onChange={e => setAgreeOffline(e.target.checked)} />
++            <span>오프라인 당원 확인 절차 및 기록에 동의합니다.</span>
++          </label>
++          <label className="d-flex gap-2 align-items-start small mb-1">
++            <input type="checkbox" className="mt-1" checked={agreeAge} onChange={e => setAgreeAge(e.target.checked)} />
++            <span>만 14세 이상입니다.</span>
++          </label>
++          <a className="small" href="/rebuild/privacy" target="_blank" rel="noreferrer">개인정보 처리방침 보기</a>
++        </div>
++
++        <button className="btn btn-success w-100" onClick={submit} disabled={busy}>
++          {busy ? '제출 중...' : '지역위원장에게 제출'}
++        </button>
++        {err && <div className="alert alert-danger mt-3 small">{err}</div>}
++      </div>
++    </JogukShell>
++  )
++}
+diff --git a/frontend/src/pages/JogukShell.tsx b/frontend/src/pages/JogukShell.tsx
+index 4a52c4e..bfa061d 100644
+--- a/frontend/src/pages/JogukShell.tsx
++++ b/frontend/src/pages/JogukShell.tsx
+@@ -9,6 +9,7 @@ interface Me {
+   can_write: boolean
+   committee: boolean
+   is_admin: boolean
++  profile_submitted?: boolean
+   joguk_role?: string[]
+   joguk_top_admin?: boolean
+   joguk_chair?: boolean
+@@ -367,6 +368,11 @@ export default function JogukShell({
+ 
+   const rightContent = (
+     <div>
++      {me?.email && me.profile_submitted === false && (
++        <div className="alert alert-warning small mb-2">
++          이름·주소 제출이 필요합니다. <a href="/rebuild/onboarding" className="fw-bold">제출하기</a>
++        </div>
++      )}
+       <div className="joguk-side-auth">
+         {me?.email ? (
+           <>
+diff --git a/models.py b/models.py
+index ebba505..ea1588c 100644
+--- a/models.py
++++ b/models.py
+@@ -1896,6 +1896,7 @@ class JogukAccount(db.Model):
+     verification_note = db.Column(db.String(300), default='')
+     status = db.Column(db.String(20), default='pending', index=True)  # pending|approved|offline|rejected
+     email_verified = db.Column(db.Boolean, default=False)
++    profile_submitted = db.Column(db.Boolean, default=True)
+     must_change_password = db.Column(db.Boolean, default=False)
+     created_at = db.Column(db.DateTime, default=datetime.now)
+     verified_at = db.Column(db.DateTime)
+diff --git a/route_modules/auth_bp.py b/route_modules/auth_bp.py
+index a2c76f8..c6301cb 100755
+--- a/route_modules/auth_bp.py
++++ b/route_modules/auth_bp.py
+@@ -693,6 +693,7 @@ def api_register():
+                     password_hash=generate_password_hash(_secrets.token_urlsafe(32)),
+                     status='pending',
+                     email_verified=True,
++                    profile_submitted=False,
+                     notify_board=True,
+                     must_change_password=False,
+                 )
 diff --git a/route_modules/joguk_bp.py b/route_modules/joguk_bp.py
-index 512bab6..4dc078a 100644
+index 512bab6..2a752bf 100644
 --- a/route_modules/joguk_bp.py
 +++ b/route_modules/joguk_bp.py
 @@ -18,7 +18,7 @@ from flask import Blueprint, request, jsonify, session, current_app
@@ -437,10 +685,72 @@ index 512bab6..4dc078a 100644
      JogukTopic, JogukIssue, JogukIssueVote, JogukIssueComment,
      JogukCard, JogukStat, JogukPost, JogukPostComment,
      JogukCommittee, JogukIssueMeta, JogukPostLike, JogukPostLifecycle,
-@@ -535,11 +535,26 @@ def _before():
+@@ -535,11 +535,88 @@ def _before():
  
  
  # ---------------------------------------------------------------- auth
++@joguk_bp.route('/api/rebuild/onboarding', methods=['POST'])
++def joguk_onboarding():
++    """통합회원 최초 로그인 시 이름·주소를 받아 지역위원장에게 메일로 전달."""
++    acc = _account()
++    if not acc:
++        return jsonify({'status': 'error', 'msg': '로그인이 필요합니다.'}), 401
++    if acc.status in ('rejected', 'left'):
++        return jsonify({'status': 'error', 'msg': '사용할 수 없는 계정입니다.'}), 403
++    if getattr(acc, 'profile_submitted', True):
++        return jsonify({'status': 'ok', 'msg': '이미 제출되었습니다.', 'already': True})
++
++    data = request.get_json(silent=True) or request.form
++    name = _clean(data.get('name'), 60)
++    address = _clean(data.get('address'), 300)
++    address_detail = _clean(data.get('address_detail'), 200)
++    if not data.get('party_member'):
++        return jsonify({'status': 'error', 'msg': '조국혁신당 당원 확인에 체크해 주세요.'}), 400
++    if not name or not address:
++        return jsonify({'status': 'error', 'msg': '이름과 주소를 입력해 주세요.'}), 400
++    for key, msg in [
++        ('agree_privacy', '개인정보 수집·이용에 동의해 주세요.'),
++        ('agree_sensitive', '민감정보 처리에 동의해 주세요.'),
++        ('agree_transfer', '이름·주소의 위원장 전달에 동의해 주세요.'),
++        ('agree_overseas', '개인정보 국외 이전에 동의해 주세요.'),
++        ('agree_offline', '오프라인 당원 확인 절차에 동의해 주세요.'),
++        ('agree_age', '만 14세 이상 확인이 필요합니다.'),
++    ]:
++        if not data.get(key):
++            return jsonify({'status': 'error', 'msg': msg}), 400
++
++    approve_raw = _issue_token(acc.id, 'approve', hours=24 * 14)
++    reject_raw = _issue_token(acc.id, 'reject', hours=24 * 14)
++    base = (current_app.config.get('JOGUK_PUBLIC_BASE') or request.url_root).rstrip('/')
++    body = (
++        f"조국혁신당 여주·양평 지역위원회 통합회원 최초 로그인 정보 제출\n\n"
++        f"이름: {name}\n주소: {address} {address_detail}\n이메일: {acc.email}\n\n"
++        f"[온라인 승인] {base}/api/rebuild/approve?token={approve_raw}\n"
++        f"[거절] {base}/api/rebuild/reject?token={reject_raw}\n\n"
++        f"온라인 승인은 게시판 읽기 권한입니다.\n"
++        f"오프라인 승인(쓰기·동의·투표)은 지역위원장이 직접 대면 확인 후 관리자 페이지 또는 오프라인 승인 프로그램에서 처리해 주세요.\n\n"
++        f"※ 이름·주소는 서버에 저장하지 않으며 위원장 메일로만 전달됩니다.\n"
++    )
++    if _is_test_email(acc.email):
++        print(f'[JOGUK MAIL] 테스트 통합회원 온보딩 — 관리자 알림 생략 ({acc.email})')
++        sent = True
++    else:
++        sent = _send(_admin_email(), '[당원게시판] 통합회원 이름·주소 제출', body)
++    if not sent:
++        return jsonify({'status': 'error',
++                        'msg': '지역위원장 메일 발송에 실패했습니다. 잠시 후 다시 시도해 주세요.'}), 502
++
++    acc.profile_submitted = True
++    db.session.add(JogukConsent(
++        kind='onboarding', account_id=acc.id, version=CONSENT_VERSION,
++        items='privacy,sensitive,transfer,overseas,offline,age14',
++    ))
++    db.session.commit()
++    _log_access('onboarding', account_id=acc.id, email=acc.email)
++    return jsonify({'status': 'ok',
++                    'msg': '이름·주소를 지역위원장에게 전달했습니다. 온라인 승인 후 읽기, 오프라인 승인 후 글쓰기가 가능합니다.'})
++
++
 +@joguk_bp.route('/api/rebuild/unocum-check')
 +def joguk_unocum_check():
 +    """조국 가입 화면에서 같은 이메일의 unocum 회원 존재 여부 확인."""
@@ -464,7 +774,7 @@ index 512bab6..4dc078a 100644
      name = _clean(data.get('name'), 60)
      address = _clean(data.get('address'), 300)
      address_detail = _clean(data.get('address_detail'), 200)
-@@ -549,8 +564,26 @@ def joguk_signup():
+@@ -549,8 +626,26 @@ def joguk_signup():
  
      if not _valid_email(email):
          return jsonify({'status': 'error', 'msg': '이메일 형식이 올바르지 않습니다. 예: name@example.com'}), 400
@@ -493,7 +803,7 @@ index 512bab6..4dc078a 100644
      if not data.get('party_member'):
          return jsonify({'status': 'error', 'msg': '조국혁신당 당원 확인에 체크해 주세요.'}), 400
      if not name or not address:
-@@ -574,16 +607,28 @@ def joguk_signup():
+@@ -574,16 +669,29 @@ def joguk_signup():
      if JogukAccount.query.filter_by(email=email).first():
          return jsonify({'status': 'error', 'msg': '이미 가입된 이메일입니다.'}), 400
  
@@ -506,6 +816,7 @@ index 512bab6..4dc078a 100644
 +        status='pending',
 +        user_id=unocum_user.id if integrated else None,
 +        email_verified=email_verified,
++        profile_submitted=True,
 +        must_change_password=False,
          notify_board=notify_board, notify_email=notify_email, notify_phone=notify_phone,
      )
@@ -524,7 +835,7 @@ index 512bab6..4dc078a 100644
      ))
      db.session.commit()
      _log_access('signup', account_id=acc.id, email=email)
-@@ -595,9 +640,15 @@ def joguk_signup():
+@@ -595,9 +703,15 @@ def joguk_signup():
      notify = ', '.join([x for x, on in [
          ('게시판', notify_board), ('이메일', notify_email), ('전화', notify_phone)
      ] if on]) or '선택 없음'
@@ -540,7 +851,7 @@ index 512bab6..4dc078a 100644
          f"알림 희망: {notify}\n\n"
          f"[승인] {base}/api/rebuild/approve?token={approve_raw}\n"
          f"[거절] {base}/api/rebuild/reject?token={reject_raw}\n\n"
-@@ -609,14 +660,18 @@ def joguk_signup():
+@@ -609,14 +723,18 @@ def joguk_signup():
      else:
          sent = _send(_admin_email(), '[당원게시판] 가입 신청', body)
  
@@ -564,7 +875,7 @@ index 512bab6..4dc078a 100644
  
  
  @joguk_bp.route('/api/rebuild/verify', methods=['POST'])
-@@ -649,6 +704,49 @@ def joguk_verify_resend():
+@@ -649,6 +767,49 @@ def joguk_verify_resend():
      return jsonify({'status': 'ok', 'msg': '가입한 이메일이면 인증 링크를 다시 보냈습니다. 메일함을 확인해 주세요.'})
  
  
@@ -614,7 +925,7 @@ index 512bab6..4dc078a 100644
  @joguk_bp.route('/api/rebuild/login', methods=['POST'])
  def joguk_login():
      data = request.get_json(silent=True) or {}
-@@ -661,7 +759,7 @@ def joguk_login():
+@@ -661,7 +822,7 @@ def joguk_login():
                          'msg': f'로그인 시도가 많아 잠시 잠겼습니다. {locked}분 후 다시 시도해 주세요.'}), 429
  
      acc = JogukAccount.query.filter_by(email=email).first()
@@ -623,7 +934,7 @@ index 512bab6..4dc078a 100644
          _record_login_fail(email)
          _log_access('login_fail', account_id=acc.id if acc else None, email=email)
          return jsonify({'status': 'error', 'msg': '이메일 또는 비밀번호가 맞지 않습니다.'}), 401
-@@ -685,13 +783,18 @@ def joguk_change_password():
+@@ -685,13 +846,18 @@ def joguk_change_password():
      data = request.get_json(silent=True) or {}
      current = data.get('current_password') or ''
      new_pw = data.get('password') or ''
@@ -644,7 +955,7 @@ index 512bab6..4dc078a 100644
      acc.must_change_password = False
      db.session.commit()
      _log_access('change_password', account_id=acc.id, email=acc.email)
-@@ -739,7 +842,12 @@ def joguk_reset_confirm():
+@@ -739,7 +905,12 @@ def joguk_reset_confirm():
      acc = JogukAccount.query.get(row.account_id) if row.account_id else None
      if not acc:
          return jsonify({'status': 'error', 'msg': '계정을 찾을 수 없습니다.'}), 400
@@ -658,21 +969,69 @@ index 512bab6..4dc078a 100644
      acc.must_change_password = False
      try:
          lock = JogukLoginLock.query.filter_by(email_key=_email_key(acc.email)).first()
-@@ -807,6 +915,8 @@ def _me_payload(acc):
+@@ -807,6 +978,9 @@ def _me_payload(acc):
          'joguk_top_admin': 'top_admin' in roles,
          'joguk_chair': 'chair' in roles,
          'joguk_council_chair': 'council_chair' in roles,
 +        'integrated': bool(acc.user_id),
 +        'unocum_exists': bool(User.query.filter_by(email=(acc.email or '').lower()).first()),
++        'profile_submitted': bool(getattr(acc, 'profile_submitted', True)),
      }
  
  
+diff --git a/route_modules/sso_bp.py b/route_modules/sso_bp.py
+index efd5742..5be0685 100644
+--- a/route_modules/sso_bp.py
++++ b/route_modules/sso_bp.py
+@@ -111,6 +111,7 @@ def _joguk_account_for_user(user):
+         password_hash=generate_password_hash(secrets.token_urlsafe(32)),
+         status='pending',
+         email_verified=True,
++        profile_submitted=False,
+         must_change_password=False,
+         notify_board=True,
+     )
+@@ -148,6 +149,8 @@ def joguk_consume():
+         return '<h2>연결할 수 있는 당원게시판 계정이 없습니다.</h2>', 400
+     db.session.commit()
+     session['joguk_account_id'] = acc.id
++    if not getattr(acc, 'profile_submitted', True):
++        return redirect('/rebuild/onboarding')
+     return redirect(_safe_next(row.next_url, '/rebuild'))
+ 
+ 
+@@ -168,6 +171,8 @@ def joguk_start():
+     if not acc:
+         session.pop('joguk_account_id', None)
+         return redirect('/rebuild/member')
++    if not getattr(acc, 'profile_submitted', True):
++        return redirect('/rebuild/onboarding')
+     user = User.query.get(acc.user_id) if acc.user_id else User.query.filter_by(email=acc.email).first()
+     if not user:
+         # 유노쿰 계정이 없으면 먼저 가입/로그인해야 한다.
+diff --git a/run.py b/run.py
+index bbfeab2..bf1dcc7 100644
+--- a/run.py
++++ b/run.py
+@@ -361,6 +361,12 @@ def create_app():
+                         _conn.execute(_sa_text('ALTER TABLE joguk_account ADD COLUMN user_id INTEGER'))
+                         _conn.commit()
+                     print("[OK] joguk_account.user_id 컬럼 추가")
++                if 'profile_submitted' not in _jcols:
++                    with db.engine.connect() as _conn:
++                        _conn.execute(_sa_text(
++                            'ALTER TABLE joguk_account ADD COLUMN profile_submitted BOOLEAN DEFAULT TRUE'))
++                        _conn.commit()
++                    print("[OK] joguk_account.profile_submitted 컬럼 추가")
+                 with db.engine.connect() as _conn:
+                     _conn.execute(_sa_text(
+                         'CREATE UNIQUE INDEX IF NOT EXISTS uq_joguk_account_user_id '
 diff --git a/scripts/migrate_joguk_account.py b/scripts/migrate_joguk_account.py
 new file mode 100755
-index 0000000..320bb57
+index 0000000..6c4e9c3
 --- /dev/null
 +++ b/scripts/migrate_joguk_account.py
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,172 @@
 +"""rbk_prod -> yp_local Joguk 계정/직책 이전 (1회용)
 +
 +사용:
@@ -757,6 +1116,9 @@ index 0000000..320bb57
 +            continue
 +
 +        row = dict(a)
++        # 대상에 새로 추가된 profile_submitted는 기존 계정이므로 TRUE
++        if 'profile_submitted' in acols and 'profile_submitted' not in row:
++            row['profile_submitted'] = True
 +        # 기존 계정의 user_id는 원본에 연결된 경우에만 이메일로 매핑한다.
 +        # (원본에 user_id가 없으면 NULL 유지 → 기존 조국 비밀번호 그대로 사용)
 +        src_user_id = a.get('user_id')
