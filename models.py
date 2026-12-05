@@ -1919,6 +1919,7 @@ class JogukAccount(db.Model):
     verification_note = db.Column(db.String(300), default='')
     status = db.Column(db.String(20), default='pending', index=True)
     email_verified = db.Column(db.Boolean, default=False)
+    profile_submitted = db.Column(db.Boolean, default=True)
     must_change_password = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.now)
     verified_at = db.Column(db.DateTime)
