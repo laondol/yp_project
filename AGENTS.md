@@ -11,6 +11,13 @@
 
 작업 전 변경 계획 제시, 완료 후 diff 요약 제공.
 
+## SSO / 통합회원 작업 (2026-12-06)
+- 상세 작업 기록: `WORKLOG_SSO_2026-12-06.md`
+- 조국 가입 화면에서 unocum 이메일 확인 → **통합회원(unocum 비밀번호 공통) / 별도회원(새 비밀번호)** 선택
+- 전제: rbk와 unocum이 **같은 DB(`yp_local`)** 사용
+- unocum 쪽 `models.py`(JogukAccount/JogukConsent/JogukSsoToken), `route_modules/sso_bp.py`, `run.py`, `config.py` 반영됨
+- 운영 DB 통합·배포는 사용자 수행 (이 문서의 절대 원칙 유지)
+
 ## 서버 운영 원칙 (중요)
 - **양평서버(프로덕션, 3.38.80.64 / unocum.kr) 수정·배포·SSH 직접조작은 무조건 사용자 본인이 직접 수행한다.**
 - assistant(에이전트)는 로컬 코드·로컬 Docker만 작업하며, 양평서버에는 절대 SSH/배포/직접수정을 하지 않는다.

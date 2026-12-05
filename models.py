@@ -1900,3 +1900,53 @@ class IpGeoCache(db.Model):
     org = db.Column(db.String(120), default='')
     timezone = db.Column(db.String(64), default='')
     updated_at = db.Column(db.DateTime, default=datetime.now, index=True)
+
+
+# ------------------------------------------------------------
+# 조국혁신당 여주·양평 통합로그인 연결용 (unocum ↔ rbk 공유 DB)
+# ------------------------------------------------------------
+class JogukAccount(db.Model):
+    """조국혁신당 여주·양평 당원게시판 계정 (통합회원 연결)"""
+    __tablename__ = 'joguk_account'
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(200), unique=True, nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, unique=True, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    notify_board = db.Column(db.Boolean, default=True)
+    notify_email = db.Column(db.Boolean, default=False)
+    notify_phone = db.Column(db.Boolean, default=False)
+    verified_email = db.Column(db.String(200), default='')
+    verification_note = db.Column(db.String(300), default='')
+    status = db.Column(db.String(20), default='pending', index=True)
+    email_verified = db.Column(db.Boolean, default=False)
+    must_change_password = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.now)
+    verified_at = db.Column(db.DateTime)
+    approved_at = db.Column(db.DateTime)
+    approved_by = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    approved_note = db.Column(db.String(200), default='')
+
+
+class JogukConsent(db.Model):
+    """조국혁신당 통합로그인/가입 동의 기록"""
+    __tablename__ = 'joguk_consent'
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(20), default='signup', index=True)
+    account_id = db.Column(db.Integer, nullable=True, index=True)
+    comment_id = db.Column(db.Integer, nullable=True, index=True)
+    version = db.Column(db.String(20), default='2026-11-23')
+    items = db.Column(db.Text, default='')
+    created_at = db.Column(db.DateTime, default=datetime.now)
+
+
+class JogukSsoToken(db.Model):
+    """함께사는양평 ↔ 조국혁신당 1회용 통합로그인 토큰"""
+    __tablename__ = 'joguk_sso_token'
+    id = db.Column(db.Integer, primary_key=True)
+    token_hash = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    direction = db.Column(db.String(20), nullable=False)
+    next_url = db.Column(db.String(500), default='')
+    expires_at = db.Column(db.DateTime)
+    used_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=datetime.now)

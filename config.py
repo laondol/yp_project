@@ -66,6 +66,8 @@ class Config:
     SMTP_PASSWORD = os.getenv('SMTP_PASSWORD', '')
     MAIL_FROM = os.getenv('MAIL_FROM', 'yp@unocum.kr')
     SITE_URL = os.getenv('SITE_URL', 'https://unocum.kr')
+    UNOCUM_PUBLIC_BASE = os.getenv('UNOCUM_PUBLIC_BASE', 'https://unocum.kr')
+    JOGUK_PUBLIC_BASE = os.getenv('JOGUK_PUBLIC_BASE', 'https://yyrbk.rwp.kr')
 
     # OAuth2
     KAKAO_REST_API_KEY = os.getenv('KAKAO_REST_API_KEY', '')

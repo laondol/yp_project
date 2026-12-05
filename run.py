@@ -29,6 +29,7 @@ from route_modules.did_bp import did_bp
 from route_modules.note_bp import note_bp
 from route_modules.yard_bp import yard_bp
 from route_modules.discussion_bp import discussion_bp
+from route_modules.sso_bp import sso_bp
 try:
     from route_modules.app_bp import app_bp
 except Exception as _app_bp_err:  # 선택 기능(모바일 앱 API) 미설치 시에도 서버는 기동
@@ -94,6 +95,7 @@ def create_app():
     app.register_blueprint(did_bp)
     app.register_blueprint(note_bp)
     app.register_blueprint(discussion_bp)
+    app.register_blueprint(sso_bp)
     if app_bp is not None:
         app.register_blueprint(app_bp)
     
