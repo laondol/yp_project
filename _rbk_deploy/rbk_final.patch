@@ -1,0 +1,832 @@
+diff --git a/DEPLOY_FINAL.md b/DEPLOY_FINAL.md
+new file mode 100644
+index 0000000..05201e0
+--- /dev/null
++++ b/DEPLOY_FINAL.md
+@@ -0,0 +1,209 @@
++# 최종 배포 (rbk + unocum, 저장소 분리)
++
++> 사이트별 GitHub 저장소를 따로 사용한다.
++> - unocum: `laondol/yp_project`
++> - rbk: `laondol/rwp` 저장소의 `yyrbk/` 폴더 (비공개)
++>
++> 운영 서버 SSH는 대표님이 **Lightsail 브라우저 SSH 콘솔**에서 실행한다.
++
++---
++
++## 0. 준비
++
++### 서버의 GitHub 접근 확인
++
++Lightsail 브라우저 SSH에서:
++
++```bash
++ssh -T git@github.com
++```
++
++- `Hi laondol!` → 서버에 사용자 GitHub 키가 있음 (비공개 저장소 clone 가능)
++- `Permission denied` → 아래 중 하나 필요
++  - GitHub `laondal/rbk` 저장소에 **Deploy key** 추가
++  - 또는 HTTPS + Personal Access Token 사용
++
++### 백업
++
++```bash
++docker exec -e PGPASSWORD='<DB비밀번호>' yp_postgres \
++  pg_dump -U yp_dev -d rbk_prod -Fc > /home/ubuntu/backup_rbk_prod_$(date +%F).dump
++
++docker exec -e PGPASSWORD='<DB비밀번호>' yp_postgres \
++  pg_dump -U yp_dev -d yp_local -Fc > /home/ubuntu/backup_yp_local_$(date +%F).dump
++```
++
++---
++
++## 1. unocum 배포 (SSO 엔드포인트)
++
++```bash
++cd /home/ubuntu/yp_project
++git pull origin dev
++docker restart yp_flask
++docker logs --tail 30 yp_flask
++```
++
++- 백엔드만 변경이라 프론트 빌드는 필요 없음
++- `yp_local`에 Joguk 테이블이 생성됨
++
++---
++
++## 2. rbk 코드 배포
++
++### GitHub에서 가져오기 (`rwp/yyrbk`)
++
++```bash
++cd /home/ubuntu
++
++# 최초 1회
++git clone git@github.com:laondol/rwp.git rwp
++
++# 이후 업데이트
++cd /home/ubuntu/rwp
++git pull origin main
++```
++
++`rwp/yyrbk/`의 코드를 기존 rbk 배포 경로로 동기화:
++
++```bash
++rsync -a --delete \
++  --exclude '.env.prod' \
++  --exclude 'private_uploads' \
++  --exclude 'static/uploads' \
++  --exclude 'server_local' \
++  /home/ubuntu/rwp/yyrbk/ /home/ubuntu/rbk/
++```
++
++> `/home/ubuntu/rbk/.env.prod`, 업로드 폴더는 유지됩니다.  
++> 기존 컨테이너 이름·포트·볼륨 경로를 그대로 사용합니다.
++
++### 재빌드
++
++```bash
++cd /home/ubuntu/rbk
++docker compose -f docker-compose.rbk-prod.yml up -d --build
++docker logs --tail 30 rbk_flask_prod
++```
++
++이 단계까지는 **기존 `rbk_prod` DB**를 그대로 사용합니다.  
++(새 가입 화면의 unocum 확인은 아직 동작하지 않음 — DB 전환 후 동작)
++
++---
++
++## 3. DB 통합 (rbk_prod → yp_local)
++
++### 3-1. 기존 DB URL 보관
++
++```bash
++cd /home/ubuntu/rbk
++cp .env.prod .env.prod.bak
++grep '^DATABASE_URL=' .env.prod.bak
++```
++
++### 3-2. `.env.prod` 수정
++
++```bash
++nano .env.prod
++```
++
++`DATABASE_URL`의 DB 이름만 `rbk_prod` → `yp_local`로 변경:
++
++```text
++DATABASE_URL=postgresql://yp_dev:<DB비밀번호>@postgres:5432/yp_local
++```
++
++추가 확인:
++
++```text
++JOGUK_PUBLIC_BASE=https://yyrbk.rwp.kr
++UNOCUM_PUBLIC_BASE=https://unocum.kr
++JOGUK_TOP_ADMIN_EMAIL=laon.cafe@gmail.com
++```
++
++### 3-3. rbk 재기동 (yp_local에 Joguk 테이블 생성)
++
++```bash
++docker compose -f docker-compose.rbk-prod.yml up -d --build
++docker logs --tail 40 rbk_flask_prod
++```
++
++### 3-4. laon 계정·직책 이전
++
++```bash
++docker cp /home/ubuntu/rbk/scripts/migrate_joguk_account.py rbk_flask_prod:/tmp/
++docker exec \
++  -e SOURCE_DATABASE_URL='postgresql://yp_dev:<DB비밀번호>@postgres:5432/rbk_prod' \
++  -e TARGET_DATABASE_URL='postgresql://yp_dev:<DB비밀번호>@postgres:5432/yp_local' \
++  rbk_flask_prod python /tmp/migrate_joguk_account.py
++```
++
++정상 출력 예:
++
++```text
++[OK] account laon.cafe@gmail.com -> id 1 (user_id=...)
++[OK] officer top_admin -> account 1
++[DONE] 완료
++```
++
++### 3-5. 확인
++
++```bash
++docker exec -i rbk_flask_prod python - <<'PY'
++from run import app
++from models import JogukAccount, JogukOfficer
++with app.app_context():
++    a = JogukAccount.query.filter_by(email='laon.cafe@gmail.com').first()
++    print('laon', a.id if a else None, a.status if a else None, a.user_id if a else None)
++    print('officers', [(o.account_id, o.role) for o in JogukOfficer.query.all()])
++PY
++```
++
++---
++
++## 4. 최종 확인
++
++### 사이트
++
++- `https://yyrbk.rwp.kr/rebuild` — 200
++- `https://unocum.kr` — 200
++
++### 기능
++
++1. 조국 가입 화면에서 **기존 unocum 이메일** 입력
++   - “이미 함께사는양평 회원입니다. 통합회원으로 사용하시겠습니까?” 표시
++2. **통합회원** 선택 → unocum 비밀번호 입력 → 가입
++   - unocum 비밀번호로 조국 로그인
++3. **별도회원** 선택 → 새 비밀번호로 가입
++   - 조국 비밀번호로 로그인
++4. 마이페이지 → “통합회원으로 전환” 동작
++5. 조국 로그인 후 “유노쿰으로 이동” / unocum의 조국 이동 SSO 동작
++
++### 문제 시 롤백
++
++1. `.env.prod`를 `.env.prod.bak`로 복원
++2. `docker compose -f docker-compose.rbk-prod.yml up -d --build`
++3. 필요하면 DB 백업 복원
++
++---
++
++## 5. 배포 후 정리
++
++- `_rbk_deploy` 같은 임시 전달 파일은 사용하지 않음
++- rbk GitHub 저장소는 `laondol/rwp`의 `yyrbk/` 폴더를 배포 기준으로 사용
++- 서버 SSH 키는 기존 원칙대로 두지 않음 (Lightsail 브라우저 SSH 사용)
++
++---
++
++## 6. 소스 관리 (`rwp/yyrbk`)
++
++- rbk 원본 저장소: `/root/yp_parity/rbk/app` (`feature/joguk-live`)
++- rwp 반영:
++
++```bash
++cd /root/yp_parity/rwp
++git subtree pull --prefix=yyrbk /root/yp_parity/rbk/app feature/joguk-live
++git push origin main
++```
++
++- 서버는 `/home/ubuntu/rwp`에서 `git pull origin main` 후 `rsync`로 `/home/ubuntu/rbk`에 반영
+diff --git a/frontend/src/pages/JogukMemberPage.tsx b/frontend/src/pages/JogukMemberPage.tsx
+index 3c97aa5..423fe20 100644
+--- a/frontend/src/pages/JogukMemberPage.tsx
++++ b/frontend/src/pages/JogukMemberPage.tsx
+@@ -34,6 +34,10 @@ export default function JogukMemberPage() {
+   const [address, setAddress] = useState('')
+   const [addressDetail, setAddressDetail] = useState('')
+   const [partyMember, setPartyMember] = useState(false)
++  const [unocumState, setUnocumState] = useState<'idle' | 'checking' | 'exists' | 'none'>('idle')
++  const [integrationMode, setIntegrationMode] = useState<'integrated' | 'separate' | ''>('')
++  const [unocumPw, setUnocumPw] = useState('')
++  const [unocumMsg, setUnocumMsg] = useState('')
+   const [notifyBoard, setNotifyBoard] = useState(true)
+   const [notifyEmail, setNotifyEmail] = useState(false)
+   const [notifyPhone, setNotifyPhone] = useState(false)
+@@ -335,12 +339,58 @@ export default function JogukMemberPage() {
+     if (exact.length === 1) setAddress(exact[0].full)
+   }
+ 
++  const checkUnocum = async () => {
++    const e = email.trim().toLowerCase()
++    if (!isValidEmail(e)) {
++      setUnocumState('idle'); setIntegrationMode(''); setUnocumMsg('')
++      return
++    }
++    setUnocumState('checking'); setUnocumMsg('')
++    try {
++      const d = await jget(`/api/rebuild/unocum-check?email=${encodeURIComponent(e)}`)
++      if (d?.exists) {
++        setUnocumState('exists')
++        setIntegrationMode('integrated')
++        setUnocumMsg('이미 함께사는양평(unocum.kr) 회원입니다. 통합회원 여부를 선택해 주세요.')
++      } else {
++        setUnocumState('none')
++        setIntegrationMode('')
++      }
++    } catch {
++      setUnocumState('idle')
++    }
++  }
++
+   const doSignup = async () => {
+     setErr(''); setMsg('')
+     if (!isValidEmail(email)) {
+       setErr('이메일 형식이 올바르지 않습니다. 예: name@example.com')
+       return
+     }
++    if (unocumState === 'idle') {
++      const d = await jget(`/api/rebuild/unocum-check?email=${encodeURIComponent(email.trim().toLowerCase())}`)
++      if (d?.exists) {
++        setUnocumState('exists')
++        setIntegrationMode('integrated')
++        setUnocumMsg('이미 함께사는양평(unocum.kr) 회원입니다. 통합회원 여부를 선택해 주세요.')
++        setErr('이미 함께사는양평 회원입니다. 통합회원/별도 회원을 선택해 주세요.')
++        return
++      }
++      setUnocumState('none')
++    }
++    const integrated = unocumState === 'exists' && integrationMode === 'integrated'
++    if (unocumState === 'exists' && !integrationMode) {
++      setErr('통합회원 / 별도 회원 중 하나를 선택해 주세요.')
++      return
++    }
++    if (integrated && !unocumPw) {
++      setErr('unocum.kr 비밀번호를 입력해 주세요.')
++      return
++    }
++    if (!integrated && pw.length < 4) {
++      setErr('비밀번호는 4자 이상이어야 합니다.')
++      return
++    }
+     if (!partyMember) {
+       setErr('조국혁신당 당원 확인에 체크해 주세요.')
+       return
+@@ -360,6 +410,8 @@ export default function JogukMemberPage() {
+     }
+     const d = await jpost('/api/rebuild/signup', {
+       email, password: pw, name, party_member: partyMember,
++      integration_mode: unocumState === 'exists' ? integrationMode : '',
++      unocum_password: integrated ? unocumPw : '',
+       address: address.trim(), address_detail: addressDetail.trim(),
+       notify_board: notifyBoard, notify_email: notifyEmail, notify_phone: notifyPhone,
+       agree_privacy: agreePrivacy, agree_sensitive: agreeSensitive,
+@@ -484,8 +536,45 @@ export default function JogukMemberPage() {
+           </div>
+         ) : (
+           <div className="border rounded-3 bg-white p-3">
+-            <input className="form-control mb-2" placeholder="이메일" value={email} onChange={e => setEmail(e.target.value)} />
+-            <input type="password" className="form-control mb-2" placeholder="비밀번호 (4자 이상)" value={pw} onChange={e => setPw(e.target.value)} />
++            <div className="input-group mb-2">
++              <input className="form-control" placeholder="이메일" value={email}
++                onChange={e => { setEmail(e.target.value); setUnocumState('idle'); setIntegrationMode(''); setUnocumPw(''); setUnocumMsg('') }}
++                onBlur={checkUnocum} />
++              <button type="button" className="btn btn-outline-secondary" onClick={checkUnocum} disabled={unocumState === 'checking'}>
++                {unocumState === 'checking' ? '확인 중' : '확인'}
++              </button>
++            </div>
++            {unocumMsg && <div className="alert alert-info py-2 small mb-2">{unocumMsg}</div>}
++            {unocumState === 'exists' && (
++              <div className="border rounded p-2 mb-2" style={{ background: '#f8fbff' }}>
++                <div className="small fw-bold mb-1">이미 함께사는양평(unocum.kr) 회원입니다.</div>
++                <div className="small mb-2">통합회원으로 사용하시겠습니까?</div>
++                <label className="d-flex gap-2 small mb-1">
++                  <input type="radio" name="integration" checked={integrationMode === 'integrated'} onChange={() => setIntegrationMode('integrated')} />
++                  <span><b>통합회원</b> — unocum.kr 아이디·비밀번호를 그대로 사용</span>
++                </label>
++                <label className="d-flex gap-2 small mb-1">
++                  <input type="radio" name="integration" checked={integrationMode === 'separate'} onChange={() => setIntegrationMode('separate')} />
++                  <span><b>별도 회원</b> — 조국 사이트 전용 새 비밀번호 사용</span>
++                </label>
++                {integrationMode === 'integrated' && (
++                  <input type="password" className="form-control form-control-sm mt-2" placeholder="unocum.kr 비밀번호"
++                    value={unocumPw} onChange={e => setUnocumPw(e.target.value)} />
++                )}
++                <div className="small text-muted mt-1">
++                  {integrationMode === 'integrated'
++                    ? '가입 후 unocum.kr 비밀번호로 로그인합니다. 비밀번호 변경은 양쪽에 함께 적용됩니다.'
++                    : '조국 사이트에서만 사용할 새 비밀번호를 아래에 입력해 주세요.'}
++                </div>
++              </div>
++            )}
++            {unocumState === 'none' && <div className="small text-muted mb-2">함께사는양평 회원이 아닙니다. 조국 사이트 전용 계정으로 가입합니다.</div>}
++            {!(unocumState === 'exists' && integrationMode === 'integrated') && (
++              <input type="password" className="form-control mb-2" placeholder="비밀번호 (4자 이상)" value={pw} onChange={e => setPw(e.target.value)} />
++            )}
++            {unocumState === 'exists' && integrationMode === 'integrated' && (
++              <div className="small text-muted mb-2">위 unocum.kr 비밀번호로 가입하고 로그인합니다.</div>
++            )}
+             <label className="d-flex gap-2 align-items-start small fw-semibold border rounded p-2 mb-2" style={{ background: '#f8f9fa' }}>
+               <input type="checkbox" className="mt-1" checked={partyMember} onChange={e => setPartyMember(e.target.checked)} />
+               <span>조국혁신당 당원입니다. (당원 확인을 위해 이름·주소를 입력합니다)</span>
+diff --git a/frontend/src/pages/JogukMyPage.tsx b/frontend/src/pages/JogukMyPage.tsx
+index 2a2a82e..4876952 100644
+--- a/frontend/src/pages/JogukMyPage.tsx
++++ b/frontend/src/pages/JogukMyPage.tsx
+@@ -11,6 +11,8 @@ interface Me {
+   can_write: boolean
+   committee?: boolean
+   is_admin?: boolean
++  integrated?: boolean
++  unocum_exists?: boolean
+ }
+ 
+ interface Letter {
+@@ -56,6 +58,10 @@ export default function JogukMyPage() {
+   const [replyBody, setReplyBody] = useState('')
+   const [msg, setMsg] = useState('')
+   const [err, setErr] = useState('')
++  const [unocumPw, setUnocumPw] = useState('')
++  const [integrateMsg, setIntegrateMsg] = useState('')
++  const [integrateErr, setIntegrateErr] = useState('')
++  const [integrating, setIntegrating] = useState(false)
+ 
+   const notifyShell = () => window.dispatchEvent(new Event('joguk-letters-updated'))
+ 
+@@ -70,6 +76,23 @@ export default function JogukMyPage() {
+     }
+   }
+ 
++  const integrateAccount = async () => {
++    setIntegrateErr(''); setIntegrateMsg('')
++    if (!unocumPw) { setIntegrateErr('unocum.kr 비밀번호를 입력해 주세요.'); return }
++    setIntegrating(true)
++    try {
++      const d = await jpost('/api/rebuild/integrate-account', { unocum_password: unocumPw })
++      if (d?.status !== 'ok') { setIntegrateErr(d?.msg || '전환하지 못했습니다.'); return }
++      setIntegrateMsg(d.msg || '통합회원으로 전환했습니다.')
++      setUnocumPw('')
++      await loadMe()
++    } catch (e: any) {
++      setIntegrateErr(e?.message || '전환하지 못했습니다.')
++    } finally {
++      setIntegrating(false)
++    }
++  }
++
+   const loadLetters = async (nextBox: 'inbox' | 'sent' = box) => {
+     try {
+       const d = await jget(`/api/rebuild/letters?box=${nextBox}`)
+@@ -191,6 +214,28 @@ export default function JogukMyPage() {
+         <a className="btn btn-sm btn-outline-primary" href="/sso/joguk/start">유노쿰으로 이동</a>
+       </div>
+ 
++      {!me.integrated && me.unocum_exists && (
++        <div className="border rounded-3 bg-white p-3 mb-3">
++          <div className="fw-bold mb-1">함께사는양평 통합회원으로 전환</div>
++          <p className="small text-muted mb-2">
++            같은 이메일의 unocum.kr 계정과 연결하면 unocum.kr 비밀번호로 로그인할 수 있습니다.
++            전환 후에는 조국 사이트도 unocum.kr 비밀번호를 사용합니다.
++          </p>
++          <div className="d-flex gap-2 flex-wrap">
++            <input type="password" className="form-control form-control-sm" style={{ maxWidth: 260 }}
++              placeholder="unocum.kr 비밀번호" value={unocumPw} onChange={e => setUnocumPw(e.target.value)} />
++            <button type="button" className="btn btn-sm btn-success" onClick={integrateAccount} disabled={integrating}>
++              {integrating ? '전환 중...' : '통합회원으로 전환'}
++            </button>
++          </div>
++          {integrateMsg && <div className="small text-success mt-1">{integrateMsg}</div>}
++          {integrateErr && <div className="small text-danger mt-1">{integrateErr}</div>}
++        </div>
++      )}
++      {me.integrated && (
++        <div className="alert alert-light border small mb-3">함께사는양평 통합회원입니다. unocum.kr 비밀번호로 로그인합니다.</div>
++      )}
++
+       <div className="border rounded-3 bg-white p-3 mb-3">
+         <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+           <div>
+diff --git a/route_modules/joguk_bp.py b/route_modules/joguk_bp.py
+index 512bab6..4dc078a 100644
+--- a/route_modules/joguk_bp.py
++++ b/route_modules/joguk_bp.py
+@@ -18,7 +18,7 @@ from flask import Blueprint, request, jsonify, session, current_app
+ from werkzeug.security import generate_password_hash, check_password_hash
+ 
+ from models import (
+-    db, JogukAccount, JogukToken, JogukBanner, JogukComment,
++    db, User, JogukAccount, JogukToken, JogukBanner, JogukComment,
+     JogukTopic, JogukIssue, JogukIssueVote, JogukIssueComment,
+     JogukCard, JogukStat, JogukPost, JogukPostComment,
+     JogukCommittee, JogukIssueMeta, JogukPostLike, JogukPostLifecycle,
+@@ -535,11 +535,26 @@ def _before():
+ 
+ 
+ # ---------------------------------------------------------------- auth
++@joguk_bp.route('/api/rebuild/unocum-check')
++def joguk_unocum_check():
++    """조국 가입 화면에서 같은 이메일의 unocum 회원 존재 여부 확인."""
++    email = _clean(request.args.get('email'), 200).lower()
++    if not _valid_email(email):
++        return jsonify({'exists': False})
++    u = User.query.filter_by(email=email).first()
++    return jsonify({
++        'exists': bool(u),
++        'email_verified': bool(u.email_verified) if u else False,
++    })
++
++
+ @joguk_bp.route('/api/rebuild/signup', methods=['POST'])
+ def joguk_signup():
+     data = request.get_json(silent=True) or request.form
+     email = _clean(data.get('email'), 200).lower()
+     password = data.get('password') or ''
++    unocum_password = data.get('unocum_password') or ''
++    integration_mode = (data.get('integration_mode') or '').strip()  # integrated|separate
+     name = _clean(data.get('name'), 60)
+     address = _clean(data.get('address'), 300)
+     address_detail = _clean(data.get('address_detail'), 200)
+@@ -549,8 +564,26 @@ def joguk_signup():
+ 
+     if not _valid_email(email):
+         return jsonify({'status': 'error', 'msg': '이메일 형식이 올바르지 않습니다. 예: name@example.com'}), 400
+-    if len(password) < 4:
+-        return jsonify({'status': 'error', 'msg': '비밀번호는 4자 이상이어야 합니다.'}), 400
++
++    # 함께사는양평(unocum.kr) 회원이면 통합/별도 여부를 반드시 선택
++    unocum_user = User.query.filter_by(email=email).first()
++    if unocum_user:
++        if integration_mode not in ('integrated', 'separate'):
++            return jsonify({'status': 'error',
++                            'msg': '이미 함께사는양평 회원입니다. 통합회원 여부를 선택해 주세요.'}), 400
++        if integration_mode == 'integrated':
++            if not unocum_password:
++                return jsonify({'status': 'error', 'msg': 'unocum.kr 비밀번호를 입력해 주세요.'}), 400
++            if not check_password_hash(unocum_user.password, unocum_password):
++                return jsonify({'status': 'error', 'msg': 'unocum.kr 비밀번호가 맞지 않습니다.'}), 400
++            if JogukAccount.query.filter_by(user_id=unocum_user.id).first():
++                return jsonify({'status': 'error', 'msg': '이미 연결된 당원게시판 계정이 있습니다.'}), 400
++        elif len(password) < 4:
++            return jsonify({'status': 'error', 'msg': '비밀번호는 4자 이상이어야 합니다.'}), 400
++    else:
++        if len(password) < 4:
++            return jsonify({'status': 'error', 'msg': '비밀번호는 4자 이상이어야 합니다.'}), 400
++
+     if not data.get('party_member'):
+         return jsonify({'status': 'error', 'msg': '조국혁신당 당원 확인에 체크해 주세요.'}), 400
+     if not name or not address:
+@@ -574,16 +607,28 @@ def joguk_signup():
+     if JogukAccount.query.filter_by(email=email).first():
+         return jsonify({'status': 'error', 'msg': '이미 가입된 이메일입니다.'}), 400
+ 
++    integrated = bool(unocum_user and integration_mode == 'integrated')
++    email_verified = bool(unocum_user.email_verified) if integrated else False
+     acc = JogukAccount(
+-        email=email, password_hash=generate_password_hash(password), status='pending',
++        email=email,
++        password_hash=unocum_user.password if integrated else generate_password_hash(password),
++        status='pending',
++        user_id=unocum_user.id if integrated else None,
++        email_verified=email_verified,
++        must_change_password=False,
+         notify_board=notify_board, notify_email=notify_email, notify_phone=notify_phone,
+     )
+     db.session.add(acc)
+     db.session.commit()
+ 
++    consent_items = 'privacy,sensitive,email,transfer,overseas,offline,operating,age14'
++    if integrated:
++        consent_items += ',unocum_integrated'
++    elif unocum_user:
++        consent_items += ',unocum_separate'
+     db.session.add(JogukConsent(
+         kind='signup', account_id=acc.id, version=CONSENT_VERSION,
+-        items='privacy,sensitive,email,transfer,overseas,offline,operating,age14',
++        items=consent_items,
+     ))
+     db.session.commit()
+     _log_access('signup', account_id=acc.id, email=email)
+@@ -595,9 +640,15 @@ def joguk_signup():
+     notify = ', '.join([x for x, on in [
+         ('게시판', notify_board), ('이메일', notify_email), ('전화', notify_phone)
+     ] if on]) or '선택 없음'
++    integration_label = (
++        '통합회원 (unocum.kr 이메일·비밀번호 사용)' if integrated
++        else '별도 회원 (조국 사이트 새 비밀번호)' if unocum_user
++        else '해당 없음 (unocum 회원 아님)'
++    )
+     body = (
+         f"조국혁신당 여주·양평 지역위원회 당원게시판 가입 신청\n\n"
+         f"이름: {name}\n주소: {address} {address_detail}\n이메일: {email}\n"
++        f"통합회원: {integration_label}\n"
+         f"알림 희망: {notify}\n\n"
+         f"[승인] {base}/api/rebuild/approve?token={approve_raw}\n"
+         f"[거절] {base}/api/rebuild/reject?token={reject_raw}\n\n"
+@@ -609,14 +660,18 @@ def joguk_signup():
+     else:
+         sent = _send(_admin_email(), '[당원게시판] 가입 신청', body)
+ 
+-    verify_raw = _issue_token(acc.id, 'verify', hours=48)
+-    _send(email, '[당원게시판] 이메일 인증',
+-          f"아래 링크를 눌러 이메일 인증을 완료해 주세요.\n{base}/rebuild/member?verify={verify_raw}\n")
+-    msg = '가입 신청 완료. 이메일 인증 후 관리자 승인을 기다려 주세요.'
++    if not acc.email_verified:
++        verify_raw = _issue_token(acc.id, 'verify', hours=48)
++        _send(email, '[당원게시판] 이메일 인증',
++              f"아래 링크를 눌러 이메일 인증을 완료해 주세요.\n{base}/rebuild/member?verify={verify_raw}\n")
++        msg = '가입 신청 완료. 이메일 인증 후 관리자 승인을 기다려 주세요.'
++    else:
++        msg = '가입 신청 완료. 관리자 승인을 기다려 주세요. (unocum 이메일 인증 확인됨)'
+     if not sent:
+         msg = ('가입 신청은 접수되었습니다. 다만 관리자 알림 메일 발송에 실패했습니다. '
+                '지역위원장에게 직접 알려주세요.')
+-    return jsonify({'status': 'ok', 'msg': msg, 'mail_sent': bool(sent)})
++    return jsonify({'status': 'ok', 'msg': msg, 'mail_sent': bool(sent),
++                    'integrated': integrated, 'email_verified': bool(acc.email_verified)})
+ 
+ 
+ @joguk_bp.route('/api/rebuild/verify', methods=['POST'])
+@@ -649,6 +704,49 @@ def joguk_verify_resend():
+     return jsonify({'status': 'ok', 'msg': '가입한 이메일이면 인증 링크를 다시 보냈습니다. 메일함을 확인해 주세요.'})
+ 
+ 
++@joguk_bp.route('/api/rebuild/integrate-account', methods=['POST'])
++def joguk_integrate_account():
++    """로그인한 별도회원을 같은 이메일의 unocum 회원과 통합회원으로 전환."""
++    acc = _account()
++    if not acc:
++        return jsonify({'status': 'error', 'msg': '로그인이 필요합니다.'}), 401
++    if acc.user_id:
++        return jsonify({'status': 'ok', 'msg': '이미 통합회원입니다.', 'already': True})
++    data = request.get_json(silent=True) or {}
++    pw = data.get('unocum_password') or ''
++    u = User.query.filter_by(email=(acc.email or '').lower()).first()
++    if not u:
++        return jsonify({'status': 'error', 'msg': '같은 이메일의 함께사는양평 회원이 없습니다.'}), 404
++    if not check_password_hash(u.password, pw):
++        return jsonify({'status': 'error', 'msg': 'unocum.kr 비밀번호가 맞지 않습니다.'}), 400
++    if JogukAccount.query.filter_by(user_id=u.id).first():
++        return jsonify({'status': 'error', 'msg': '이미 다른 계정에 연결되어 있습니다.'}), 400
++    acc.user_id = u.id
++    acc.password_hash = u.password
++    if u.email_verified:
++        acc.email_verified = True
++    acc.must_change_password = False
++    db.session.add(JogukConsent(
++        kind='integration', account_id=acc.id, version=CONSENT_VERSION, items='email'))
++    db.session.commit()
++    _log_access('integrate_account', account_id=acc.id, email=acc.email)
++    return jsonify({'status': 'ok', 'msg': '통합회원으로 전환했습니다. 이제 unocum.kr 비밀번호로 로그인하세요.'})
++
++
++def _check_joguk_password(acc, password):
++    """통합회원이면 연결된 unocum User 비밀번호를 우선 확인한다."""
++    if not acc:
++        return False
++    if acc.user_id:
++        u = User.query.get(acc.user_id)
++        if u:
++            ok = check_password_hash(u.password, password or '')
++            if ok:
++                acc.password_hash = u.password
++            return ok
++    return check_password_hash(acc.password_hash, password or '')
++
++
+ @joguk_bp.route('/api/rebuild/login', methods=['POST'])
+ def joguk_login():
+     data = request.get_json(silent=True) or {}
+@@ -661,7 +759,7 @@ def joguk_login():
+                         'msg': f'로그인 시도가 많아 잠시 잠겼습니다. {locked}분 후 다시 시도해 주세요.'}), 429
+ 
+     acc = JogukAccount.query.filter_by(email=email).first()
+-    if not acc or acc.status in ('rejected', 'left') or not check_password_hash(acc.password_hash, data.get('password') or ''):
++    if not acc or acc.status in ('rejected', 'left') or not _check_joguk_password(acc, data.get('password') or ''):
+         _record_login_fail(email)
+         _log_access('login_fail', account_id=acc.id if acc else None, email=email)
+         return jsonify({'status': 'error', 'msg': '이메일 또는 비밀번호가 맞지 않습니다.'}), 401
+@@ -685,13 +783,18 @@ def joguk_change_password():
+     data = request.get_json(silent=True) or {}
+     current = data.get('current_password') or ''
+     new_pw = data.get('password') or ''
+-    if not check_password_hash(acc.password_hash, current):
++    if not _check_joguk_password(acc, current):
+         return jsonify({'status': 'error', 'msg': '현재 비밀번호가 맞지 않습니다.'}), 400
+     if len(new_pw) < 4:
+         return jsonify({'status': 'error', 'msg': '새 비밀번호는 4자 이상이어야 합니다.'}), 400
+     if current == new_pw:
+         return jsonify({'status': 'error', 'msg': '현재 비밀번호와 다른 비밀번호를 입력해 주세요.'}), 400
+-    acc.password_hash = generate_password_hash(new_pw)
++    new_hash = generate_password_hash(new_pw)
++    if acc.user_id:
++        u = User.query.get(acc.user_id)
++        if u:
++            u.password = new_hash
++    acc.password_hash = new_hash
+     acc.must_change_password = False
+     db.session.commit()
+     _log_access('change_password', account_id=acc.id, email=acc.email)
+@@ -739,7 +842,12 @@ def joguk_reset_confirm():
+     acc = JogukAccount.query.get(row.account_id) if row.account_id else None
+     if not acc:
+         return jsonify({'status': 'error', 'msg': '계정을 찾을 수 없습니다.'}), 400
+-    acc.password_hash = generate_password_hash(pw)
++    new_hash = generate_password_hash(pw)
++    if acc.user_id:
++        u = User.query.get(acc.user_id)
++        if u:
++            u.password = new_hash
++    acc.password_hash = new_hash
+     acc.must_change_password = False
+     try:
+         lock = JogukLoginLock.query.filter_by(email_key=_email_key(acc.email)).first()
+@@ -807,6 +915,8 @@ def _me_payload(acc):
+         'joguk_top_admin': 'top_admin' in roles,
+         'joguk_chair': 'chair' in roles,
+         'joguk_council_chair': 'council_chair' in roles,
++        'integrated': bool(acc.user_id),
++        'unocum_exists': bool(User.query.filter_by(email=(acc.email or '').lower()).first()),
+     }
+ 
+ 
+diff --git a/scripts/migrate_joguk_account.py b/scripts/migrate_joguk_account.py
+new file mode 100755
+index 0000000..24b430d
+--- /dev/null
++++ b/scripts/migrate_joguk_account.py
+@@ -0,0 +1,160 @@
++"""rbk_prod -> yp_local Joguk 계정/직책 이전 (1회용)
++
++사용:
++  docker cp migrate_joguk_account.py rbk_flask_prod:/tmp/
++  docker exec \
++    -e SOURCE_DATABASE_URL='postgresql://yp_dev:PASS@postgres:5432/rbk_prod' \
++    -e TARGET_DATABASE_URL='postgresql://yp_dev:PASS@postgres:5432/yp_local' \
++    rbk_flask_prod python /tmp/migrate_joguk_account.py
++
++- 이름·주소는 저장하지 않는다. (JogukAccount에 없음)
++- 같은 이메일의 unocum User가 있으면 user_id를 연결한다.
++- 이미 대상에 같은 이메일 계정이 있으면 건너뛴다.
++"""
++import os
++import sys
++
++import psycopg2
++from psycopg2.extras import RealDictCursor
++
++
++def main():
++    source = (os.environ.get('SOURCE_DATABASE_URL') or '').strip()
++    target = (os.environ.get('TARGET_DATABASE_URL') or '').strip()
++    if not source:
++        print('[ERROR] SOURCE_DATABASE_URL 이 필요합니다. (rbk_prod)')
++        return 1
++    if not target:
++        # rbk_prod -> yp_local 로 자동 유추
++        if '/rbk_prod' in source:
++            target = source.replace('/rbk_prod', '/yp_local')
++        else:
++            print('[ERROR] TARGET_DATABASE_URL 이 필요합니다. (yp_local)')
++            return 1
++
++    print('[INFO] source:', source.rsplit('@', 1)[-1])
++    print('[INFO] target:', target.rsplit('@', 1)[-1])
++    src = psycopg2.connect(source)
++    dst = psycopg2.connect(target)
++
++    def table_exists(conn, name):
++        with conn.cursor() as c:
++            c.execute("SELECT to_regclass(%s)", ('public.' + name,))
++            return c.fetchone()[0] is not None
++
++    for t in ('joguk_account', 'joguk_officer'):
++        if not table_exists(dst, t):
++            print(f'[ERROR] target.{t} 테이블이 없습니다.')
++            print('        rbk를 yp_local로 먼저 재기동해 테이블을 생성한 뒤 실행하세요.')
++            return 1
++
++    # 대상 unocum User (이메일 -> id)
++    with dst.cursor() as c:
++        c.execute('SELECT id, lower(email) FROM "user" WHERE email IS NOT NULL')
++        users = {email: uid for uid, email in c.fetchall() if email}
++
++    # 대상에 이미 있는 Joguk 계정
++    with dst.cursor() as c:
++        c.execute('SELECT id, lower(email) FROM joguk_account')
++        existing = {email: aid for aid, email in c.fetchall() if email}
++
++    with src.cursor(cursor_factory=RealDictCursor) as c:
++        c.execute('SELECT * FROM joguk_account ORDER BY id')
++        accounts = c.fetchall()
++
++    with dst.cursor() as c:
++        c.execute("""
++            SELECT column_name FROM information_schema.columns
++            WHERE table_schema='public' AND table_name='joguk_account'
++              AND column_name <> 'id'
++            ORDER BY ordinal_position
++        """)
++        acols = [r[0] for r in c.fetchall()]
++
++    acc_map = {}  # source account id -> target account id
++    for a in accounts:
++        email = (a.get('email') or '').lower()
++        if not email:
++            continue
++        if email in existing:
++            acc_map[a['id']] = existing[email]
++            print(f'[SKIP] account {email} (이미 존재, id={existing[email]})')
++            continue
++
++        row = dict(a)
++        row['user_id'] = users.get(email)
++        # approved_by: source user id -> email -> target user id
++        ab = a.get('approved_by')
++        if ab:
++            with src.cursor() as c:
++                c.execute('SELECT lower(email) FROM "user" WHERE id=%s', (ab,))
++                r = c.fetchone()
++            row['approved_by'] = users.get(r[0]) if r and r[0] else None
++
++        vals = [row.get(k) for k in acols]
++        colsql = ','.join('"' + k + '"' for k in acols)
++        ph = ','.join(['%s'] * len(acols))
++        with dst.cursor() as c:
++            c.execute(
++                f'INSERT INTO joguk_account ({colsql}) VALUES ({ph}) '
++                'ON CONFLICT (email) DO NOTHING RETURNING id',
++                vals,
++            )
++            r = c.fetchone()
++            if r:
++                acc_map[a['id']] = r[0]
++                print(f'[OK] account {email} -> id {r[0]} (user_id={row["user_id"]})')
++            else:
++                with dst.cursor() as c2:
++                    c2.execute('SELECT id FROM joguk_account WHERE lower(email)=%s', (email,))
++                    acc_map[a['id']] = c2.fetchone()[0]
++                print(f'[SKIP] account {email} (동시 충돌)')
++
++    with src.cursor(cursor_factory=RealDictCursor) as c:
++        c.execute('SELECT * FROM joguk_officer ORDER BY id')
++        officers = c.fetchall()
++
++    with dst.cursor() as c:
++        c.execute("""
++            SELECT column_name FROM information_schema.columns
++            WHERE table_schema='public' AND table_name='joguk_officer'
++              AND column_name <> 'id'
++            ORDER BY ordinal_position
++        """)
++        ocols = [r[0] for r in c.fetchall()]
++
++    for o in officers:
++        aid = acc_map.get(o['account_id'])
++        if not aid:
++            print(f'[SKIP] officer account_id={o["account_id"]} (대상 계정 없음)')
++            continue
++        row = dict(o)
++        row['account_id'] = aid
++        vals = [row.get(k) for k in ocols]
++        colsql = ','.join('"' + k + '"' for k in ocols)
++        ph = ','.join(['%s'] * len(ocols))
++        with dst.cursor() as c:
++            c.execute(
++                f'INSERT INTO joguk_officer ({colsql}) VALUES ({ph}) '
++                'ON CONFLICT (account_id, role) DO NOTHING',
++                vals,
++            )
++        print(f'[OK] officer {o["role"]} -> account {aid}')
++
++    # id sequence 보정
++    for t in ('joguk_account', 'joguk_officer'):
++        with dst.cursor() as c:
++            c.execute(
++                f"SELECT setval(pg_get_serial_sequence('{t}','id'), "
++                f"COALESCE((SELECT MAX(id) FROM {t}),0)+1, false)"
++            )
++
++    dst.commit()
++    src.close()
++    dst.close()
++    print('[DONE] 완료')
++    return 0
++
++
++if __name__ == '__main__':
++    sys.exit(main())
