@@ -1,7 +1,7 @@
 # SSO / 통합회원 작업 기록 (2026-12-06)
 
 > 이 문서는 **AI가 다음 작업에서 바로 인식**할 수 있도록 남긴 작업 기록입니다.
-> 작업 위치: WSL `/root/yp_parity/yp_project` (unocum) + `/root/yp_parity/rbk/app` (조국혁신당)
+> 작업 위치: WSL `/root/yp_parity/yp_project` (unocum) + `/root/yp_parity/rwp/yyrbk` (조국혁신당)
 > 상태: **로컬 구현·테스트 완료 / 운영 DB 통합·배포는 사용자 확인 후 진행**
 
 ---
@@ -23,7 +23,7 @@
 
 ## 2. 조국혁신당(rbk) 쪽 구현 내용
 
-작업 위치: `/root/yp_parity/rbk/app`
+작업 위치: `/root/yp_parity/rwp/yyrbk`
 
 ### 2-1. 가입 화면
 

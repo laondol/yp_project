@@ -1920,6 +1920,7 @@ class JogukAccount(db.Model):
     status = db.Column(db.String(20), default='pending', index=True)
     email_verified = db.Column(db.Boolean, default=False)
     profile_submitted = db.Column(db.Boolean, default=True)
+    integration_requested = db.Column(db.Boolean, default=False)
     must_change_password = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.now)
     verified_at = db.Column(db.DateTime)
