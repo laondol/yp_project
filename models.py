@@ -1262,6 +1262,48 @@ class TempEmailVerify(db.Model):
     is_verified = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.now)
 
+class EmailLog(db.Model):
+    """앱이 발송한 메일 기록 (관리자 메일함 확인용)."""
+    __tablename__ = 'email_log'
+    id = db.Column(db.Integer, primary_key=True)
+    to_addr = db.Column(db.String(300), index=True)
+    subject = db.Column(db.String(300))
+    body = db.Column(db.Text)
+    status = db.Column(db.String(20), default='sent')  # sent/failed/dev/not_configured
+    error = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.now, index=True)
+
+
+class MailSeen(db.Model):
+    """POP3 수신함에서 확인한 메일 (새 메일 감지·알림·배지)."""
+    __tablename__ = 'mail_seen'
+    id = db.Column(db.Integer, primary_key=True)
+    uid = db.Column(db.String(300), unique=True, index=True, nullable=False)
+    from_addr = db.Column(db.String(300))
+    subject = db.Column(db.String(500))
+    received_at = db.Column(db.String(100))
+    priority = db.Column(db.Boolean, default=False)
+    seen = db.Column(db.Boolean, default=False)
+    notified_at = db.Column(db.DateTime)
+    first_seen = db.Column(db.DateTime, default=datetime.now)
+
+
+class MailArchive(db.Model):
+    """POP3 삭제/중요보관 전 보관한 메일 원문."""
+    __tablename__ = 'mail_archive'
+    id = db.Column(db.Integer, primary_key=True)
+    uid = db.Column(db.String(300), index=True)
+    kind = db.Column(db.String(20), default='deleted', index=True)  # deleted|important
+    from_addr = db.Column(db.String(300))
+    to_addr = db.Column(db.String(300))
+    subject = db.Column(db.String(500))
+    received_at = db.Column(db.String(100))
+    body_text = db.Column(db.Text)
+    body_html = db.Column(db.Text)
+    message_id = db.Column(db.String(300))
+    deleted_by = db.Column(db.Integer)
+    deleted_at = db.Column(db.DateTime, default=datetime.now, index=True)
+
 class GpsCalibration(db.Model):
     """GPS 보정 데이터: 마을(리) 단위로 누적 보정값 저장"""
     __tablename__ = 'gps_calibration'

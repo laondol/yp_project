@@ -15,6 +15,7 @@ const MENUS = [
   { path: '/admin/ai-train', label: 'AI 가르치기', icon: '📚' },
   { path: '/admin/ai-broadcasts', label: 'AI 전체공지', icon: '📢' },
   { path: '/admin/pending-letters', label: '보류편지', icon: '📨' },
+  { path: '/admin/mailbox', label: '관리자 메일함', icon: '📬', external: true },
   { path: '/admin/page-managers', label: '페이지관리자', icon: '🔑', leaderOnly: true },
 ]
 
@@ -30,7 +31,7 @@ export default function AdminSidebar() {
         <h6 className="fw-bold text-success mb-3 px-2">🛡️ 관리 메뉴</h6>
         {MENUS.filter(m => !(m as any).leaderOnly || isLeader).map(m => (
           <div key={m.path}
-            onClick={() => navigate(m.path)}
+            onClick={() => { if ((m as any).external) { window.location.href = m.path; return } navigate(m.path) }}
             style={{
               padding: '8px 12px', borderRadius: 10, cursor: 'pointer', fontSize: '0.9rem',
               background: location.pathname === m.path ? '#d4f4ec' : undefined,

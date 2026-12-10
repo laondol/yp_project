@@ -15,6 +15,7 @@ const MENUS = [
   { path: '/admin/ai-train', label: 'AI 가르치기', icon: '📚' },
   { path: '/admin/ai-broadcasts', label: 'AI 전체공지', icon: '📢' },
   { path: '/admin/pending-letters', label: '보류편지', icon: '📨' },
+  { path: '/admin/mailbox', label: '관리자 메일함', icon: '📬', external: true },
   { path: '/admin/page-managers', label: '페이지관리자', icon: '🔑', leaderOnly: true },
   { path: '/admin/postgresql', label: 'DB관리', icon: '🗄️' },
   { path: '/admin/ramp-applications', label: '경사로', icon: '♿' },
@@ -32,7 +33,7 @@ export default function AdminNav() {
       {MENUS.filter(m => !(m as any).leaderOnly || isLeader).map(m => (
         <button
           key={m.path}
-          onClick={() => navigate(m.path)}
+          onClick={() => { if ((m as any).external) { window.location.href = m.path; return } navigate(m.path) }}
           className={`btn btn-sm ${location.pathname === m.path ? 'btn-success' : 'btn-outline-secondary'}`}
         >
           {m.icon} {m.label}

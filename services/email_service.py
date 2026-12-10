@@ -11,6 +11,25 @@ _OFFICIAL_NAME = '함께사는양평'
 
 _DEV_MODE = os.environ.get('DEV_MODE') == '1'
 
+
+def _log_email(to, subject, body, status, error=None):
+    """발송 결과를 DB에 기록 (실패해도 메일 발송은 계속)."""
+    try:
+        from models import db, EmailLog
+        db.session.add(EmailLog(
+            to_addr=str(to)[:300], subject=str(subject)[:300],
+            body=body or '', status=status,
+            error=(str(error)[:1000] if error else None),
+        ))
+        db.session.commit()
+    except Exception:  # noqa: BLE001
+        try:
+            from models import db
+            db.session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class EmailService:
     @staticmethod
     def send(to, subject, body):
@@ -19,6 +38,7 @@ class EmailService:
             print(f"[DEV EMAIL] Subject: {subject}")
             print(f"[DEV EMAIL] Body:\\n{body}")
             print(f"[DEV EMAIL] ---")
+            _log_email(to, subject, body, 'dev')
             return True
 
         smtp_host = current_app.config.get('SMTP_HOST')
@@ -30,6 +50,7 @@ class EmailService:
         if not smtp_user or not smtp_pass:
             current_app.logger.warning(f"SMTP 미설정: {subject} → {to}")
             print(f"[EMAIL] To: {to}, Subject: {subject}")
+            _log_email(to, subject, body, 'not_configured')
             return False
 
         msg = MIMEText(body, 'plain', 'utf-8')
@@ -63,6 +84,7 @@ class EmailService:
                 server.sendmail(from_addr, [to], msg.as_string())
                 server.quit()
                 current_app.logger.info(f"Email sent (TLS): {subject} → {to}")
+                _log_email(to, subject, body, 'sent')
                 return True
             except Exception as e:
                 current_app.logger.warning(f"TLS failed, trying plain: {e}")
@@ -78,8 +100,10 @@ class EmailService:
             server.sendmail(from_addr, [to], msg.as_string())
             server.quit()
             current_app.logger.info(f"Email sent (plain): {subject} → {to}")
+            _log_email(to, subject, body, 'sent')
             return True
         except Exception as e:
             current_app.logger.error(f"Email failed: {e}")
             print(f"[EMAIL FAIL] {subject} → {to}: {e}")
+            _log_email(to, subject, body, 'failed', e)
             return False

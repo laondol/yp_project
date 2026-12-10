@@ -1,0 +1,99 @@
+# 관리자 메일함 서버 배포 절차
+
+## 1. 서버 접속
+
+```bash
+ssh ubuntu@3.38.80.64
+cd /home/ubuntu/yp_project
+```
+
+## 2. 최신 코드 확인 (선택)
+
+`deploy_mailbox.sh`가 내부에서 `deploy_server.sh`를 호출해
+`origin/dev` 최신을 강제 반영합니다. 미리 확인하려면:
+
+```bash
+git fetch origin
+git log --oneline -5 origin/dev
+```
+
+## 3. 원클릭 배포
+
+```bash
+bash deploy_mailbox.sh
+```
+
+이 스크립트가 자동으로 수행합니다.
+
+1. **안전 배포** (`deploy_server.sh`)
+   - `origin/dev` 최신으로 동기화
+   - 변경 감지 / 프론트엔드 빌드
+   - DB·dist 백업
+   - 서비스 재기동 (`yp_flask`, `yp_scheduler`, `yp_moderation_worker`)
+   - 실행 커밋 일치 확인, HTTP 검증, 실패 시 자동 롤백
+2. **메일함 DB 반영** (`scripts/ensure_mailbox_db.sh`)
+   - `email_log`, `mail_seen`, `mail_archive` 테이블 생성
+   - `mail_archive.kind` 컬럼 추가
+3. **nginx 자동 생성** (`scripts/setup_nginx.sh`)
+   - 이미 `unocum.kr` 설정이 있으면 **그대로 두고 건너뜀** (운영 설정 보호)
+   - 설정이 없을 때만 `/etc/nginx/sites-available/yp_project` 생성
+   - 기존 파일은 백업 → `nginx -t` → 실패 시 복원 → `systemctl reload nginx`
+
+## 4. 옵션
+
+```bash
+bash deploy_mailbox.sh --skip-nginx     # nginx 자동 생성 생략
+bash deploy_mailbox.sh --no-build       # 프론트 빌드 생략
+bash deploy_mailbox.sh --force          # 변경 없어도 강제 배포
+```
+
+### nginx 도메인/업스트림 변경
+
+```bash
+MAIL_DOMAIN=unocum.kr \
+MAIL_ALT_DOMAIN=www.unocum.kr \
+MAIL_UPSTREAM=127.0.0.1:5000 \
+bash scripts/setup_nginx.sh
+
+# 기존 설정이 있어도 강제로 다시 만들기
+MAIL_NGINX_FORCE=1 bash scripts/setup_nginx.sh
+```
+
+- 이미 `server_name unocum.kr` 설정이 있으면 **아무것도 바꾸지 않고 건너뜁니다**
+- 업스트림 미지정 시 `127.0.0.1:5000` / `8000` 중 응답하는 포트를 자동 선택
+- `/etc/letsencrypt/live/<도메인>/` 인증서가 있으면 HTTPS, 없으면 HTTP로 생성
+- nginx가 호스트에 없으면 자동 생성을 건너뜁니다 (기존 리버스 프록시 사용)
+
+## 5. 확인
+
+```bash
+# 서비스
+docker ps --format '{{.Names}}\t{{.Status}}' | grep -E 'yp_flask|yp_scheduler'
+
+# 메일함 테이블
+docker exec -it yp_postgres psql -U yp_dev -d yp_local -c "\dt mail_*"
+
+# HTTP
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:5000/
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:5000/admin/mailbox
+```
+
+브라우저:
+
+1. `https://unocum.kr/admin` 관리자 로그인
+2. 사이드바 **📬 관리자 메일함**
+3. 상단 **관리** 메뉴의 **새 메일 배지** 확인
+
+## 6. 문제 시
+
+- 배포 로그: `logs/deploy_*.log`
+- nginx: `sudo nginx -t`, `sudo systemctl status nginx`
+- DB: `docker logs yp_flask --tail=100`
+- 스케줄러: `docker logs yp_scheduler --tail=100 | grep -i MAIL`
+- 롤백: `deploy_server.sh`가 실패 시 자동 롤백합니다.
+
+## 7. 주의
+
+- `.env`는 서버에만 있고 git에 포함되지 않습니다.
+- `sim/`, 교통 시뮬레이션 코드는 이 배포에 포함되지 않습니다.
+- DB 데이터는 서버 운영 DB를 그대로 사용합니다.

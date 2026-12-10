@@ -1,11 +1,19 @@
 import os
 import re
+import time
+import hashlib
+from collections import defaultdict
 from flask import Blueprint, render_template, request, redirect, url_for, jsonify, session, current_app, send_file
 from models import db, User, Post, Comment, PointHistory, AiKnowledge, NewsArticle, \
     LegalPost, PsychoPost, ShareReport, VillageBroadcast, Message, Note, VillagePage, \
-    VillagePlace, EpubBook, EpubPage, EpubMedia
+    VillagePlace, EpubBook, EpubPage, EpubMedia, EmailLog, MailSeen, MailArchive, PushSubscription
 
 admin_bp = Blueprint('admin', __name__)
+
+from services import mailbox_pop3
+_MAIL_SEND_TIMES = defaultdict(list)
+_MAIL_TRANSLATE_TIMES = defaultdict(list)
+_TRANSLATE_CACHE = {}
 
 def _serve_spa():
     import os
@@ -282,6 +290,748 @@ def admin():
     if _is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals'):
         return _serve_spa()
     return "권한 없음", 403
+
+@admin_bp.route('/admin/mailbox')
+def admin_mailbox():
+    if not _is_admin_or_leader():
+        return "권한 없음", 403
+    return MAILBOX_HTML
+
+
+@admin_bp.route('/api/admin/mailbox')
+def api_admin_mailbox():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    to = (request.args.get('to') or '').strip()
+    status = (request.args.get('status') or '').strip()
+    try:
+        limit = min(200, max(1, int(request.args.get('limit', 100))))
+    except (TypeError, ValueError):
+        limit = 100
+    q = EmailLog.query
+    if to:
+        q = q.filter(EmailLog.to_addr.ilike('%' + to + '%'))
+    if status:
+        q = q.filter(EmailLog.status == status)
+    rows = q.order_by(EmailLog.id.desc()).limit(limit).all()
+    return jsonify([{
+        'id': r.id, 'to': r.to_addr, 'subject': r.subject,
+        'status': r.status,
+        'created_at': r.created_at.isoformat() if r.created_at else None,
+    } for r in rows])
+
+
+@admin_bp.route('/api/admin/mailbox/<int:log_id>')
+def api_admin_mailbox_detail(log_id):
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    r = EmailLog.query.get_or_404(log_id)
+    return jsonify({
+        'id': r.id, 'to': r.to_addr, 'subject': r.subject,
+        'body': r.body or '', 'status': r.status, 'error': r.error or '',
+        'created_at': r.created_at.isoformat() if r.created_at else None,
+    })
+
+
+
+# ---- 관리자 메일함: POP3 수신 / 발송 / 삭제 / 보관 / 알림 ----
+
+def _mail_keywords():
+    raw = current_app.config.get('MAIL_ADMIN_KEYWORDS') or ''
+    return [k.strip() for k in raw.split(',') if k.strip()]
+
+
+@admin_bp.route('/api/admin/inbox')
+def api_admin_inbox():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    try:
+        limit = int(request.args.get('limit', 30))
+    except (TypeError, ValueError):
+        limit = 30
+    limit = max(1, min(100, limit))
+    try:
+        rows = mailbox_pop3.list_inbox(limit)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    uids = [r['uid'] for r in rows]
+    seen_map = {}
+    if uids:
+        seen_map = {m.uid: m for m in MailSeen.query.filter(MailSeen.uid.in_(uids)).all()}
+    kw = _mail_keywords()
+    for r in rows:
+        m = seen_map.get(r['uid'])
+        r['priority'] = bool(m.priority) if m else mailbox_pop3.classify_priority(
+            r.get('from_addr'), r.get('subject'), kw)
+        r['seen'] = bool(m.seen) if m else False
+    return jsonify(rows)
+
+
+@admin_bp.route('/api/admin/inbox/detail')
+def api_admin_inbox_detail():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    uid = (request.args.get('uid') or '').strip()
+    if not uid:
+        return jsonify({'error': 'uid 필요'}), 400
+    try:
+        d = mailbox_pop3.fetch_by_uid(uid)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    if not d:
+        return jsonify({'error': '메일을 찾을 수 없습니다.'}), 404
+    kw = _mail_keywords()
+    priority = mailbox_pop3.classify_priority(d.get('from_addr'), d.get('subject'), kw)
+    row = MailSeen.query.filter_by(uid=uid).first()
+    if row:
+        row.seen = True
+        row.priority = bool(row.priority or priority)
+    else:
+        row = MailSeen(uid=uid, from_addr=d.get('from_addr'),
+                       subject=d.get('subject'), received_at=d.get('date'),
+                       priority=priority, seen=True)
+        db.session.add(row)
+    db.session.commit()
+    d['priority'] = bool(row.priority)
+    return jsonify(d)
+
+
+@admin_bp.route('/api/admin/inbox/delete', methods=['POST'])
+def api_admin_inbox_delete():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    uid = (request.get_json(silent=True) or {}).get('uid', '').strip()
+    if not uid:
+        return jsonify({'error': 'uid 필요'}), 400
+    try:
+        d = mailbox_pop3.fetch_by_uid(uid)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    if not d:
+        return jsonify({'error': '메일을 찾을 수 없습니다.'}), 404
+    arch = MailArchive(
+        uid=uid, kind='deleted', from_addr=d.get('from_addr'),
+        to_addr=d.get('to_addr') or 'admin@unocum.kr',
+        subject=d.get('subject'), received_at=d.get('date'),
+        body_text=d.get('body_text'), body_html=d.get('body_html'),
+        message_id=d.get('message_id'), deleted_by=session.get('user_id'),
+    )
+    db.session.add(arch)
+    db.session.commit()
+    try:
+        ok = mailbox_pop3.delete_by_uid(uid)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200], 'archive_id': arch.id}), 500
+    return jsonify({'ok': ok, 'archive_id': arch.id})
+
+
+@admin_bp.route('/api/admin/inbox/send', methods=['POST'])
+def api_admin_inbox_send():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    uid = session.get('user_id')
+    now = time.time()
+    times = [t for t in _MAIL_SEND_TIMES[uid] if now - t < 3600]
+    if len(times) >= 30:
+        return jsonify({'error': '발송 한도(시간당 30통)를 초과했습니다.'}), 429
+    data = request.get_json(silent=True) or {}
+    to = data.get('to', '')
+    cc = data.get('cc', '')
+    subject = data.get('subject', '')
+    body = data.get('body', '')
+    if not to or not subject:
+        return jsonify({'error': '받는 사람과 제목이 필요합니다.'}), 400
+    try:
+        ok, err = mailbox_pop3.send_mail(
+            to, subject, body, cc=cc,
+            in_reply_to=data.get('in_reply_to'),
+            references=data.get('references'),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    if not ok:
+        return jsonify({'error': err or '발송 실패'}), 400
+    _MAIL_SEND_TIMES[uid] = times + [now]
+    return jsonify({'ok': True})
+
+
+@admin_bp.route('/api/admin/inbox/bulk', methods=['POST'])
+def api_admin_inbox_bulk():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    data = request.get_json(silent=True) or {}
+    action = (data.get('action') or '').strip()
+    uids = data.get('uids') or []
+    if action not in ('delete', 'important'):
+        return jsonify({'error': 'action은 delete 또는 important'}), 400
+    if not isinstance(uids, list) or not uids:
+        return jsonify({'error': '선택된 메일이 없습니다.'}), 400
+    if len(uids) > 50:
+        return jsonify({'error': '한 번에 50통까지 가능합니다.'}), 400
+    try:
+        items = mailbox_pop3.fetch_and_delete(uids)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    kind = 'important' if action == 'important' else 'deleted'
+    archived = 0
+    deleted = 0
+    for d in items:
+        db.session.add(MailArchive(
+            uid=d.get('uid'), kind=kind, from_addr=d.get('from_addr'),
+            to_addr=d.get('to_addr') or 'admin@unocum.kr',
+            subject=d.get('subject'), received_at=d.get('date'),
+            body_text=d.get('body_text'), body_html=d.get('body_html'),
+            message_id=d.get('message_id'), deleted_by=session.get('user_id'),
+        ))
+        archived += 1
+        if d.get('_deleted'):
+            deleted += 1
+    db.session.commit()
+    return jsonify({'ok': True, 'archived': archived, 'deleted': deleted,
+                    'kind': kind})
+
+
+@admin_bp.route('/api/admin/inbox/translate', methods=['POST'])
+def api_admin_inbox_translate():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    uid = session.get('user_id')
+    now = time.time()
+    times = [t for t in _MAIL_TRANSLATE_TIMES[uid] if now - t < 3600]
+    if len(times) >= 60:
+        return jsonify({'error': '번역 한도(시간당 60회)를 초과했습니다.'}), 429
+    data = request.get_json(silent=True) or {}
+    text = (data.get('text') or '').strip()
+    target = (data.get('target') or 'ko').strip()
+    if not text:
+        return jsonify({'error': '번역할 내용이 없습니다.'}), 400
+    text = text[:10000]
+    names = {'ko': '한국어', 'en': 'English', 'ja': '日本語', 'zh': '中文'}
+    if target not in names:
+        target = 'ko'
+    key = (target, hashlib.md5(text.encode('utf-8')).hexdigest())
+    cached = _TRANSLATE_CACHE.get(key)
+    if cached and now - cached[0] < 600:
+        return jsonify({'ok': True, 'target': target, 'text': cached[1], 'cached': True})
+    system = ('당신은 전문 번역가입니다. 원문의 의미를 정확히 전달하고, '
+              '링크·이메일 주소·숫자·고유명사는 그대로 유지하세요. '
+              '번역문만 출력하고 설명·인사말·머리말은 붙이지 마세요.')
+    prompt = f"다음 텍스트를 {names[target]}로 자연스럽게 번역하세요.\n\n{text}"
+    try:
+        from services.ai_service import call_motif
+        out = call_motif(prompt, system=system, timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    if not out:
+        return jsonify({'error': '번역 결과가 없습니다. (AI 키/한도 확인)'}), 500
+    if len(_TRANSLATE_CACHE) > 200:
+        _TRANSLATE_CACHE.clear()
+    _TRANSLATE_CACHE[key] = (now, out)
+    _MAIL_TRANSLATE_TIMES[uid] = times + [now]
+    return jsonify({'ok': True, 'target': target, 'text': out})
+
+
+@admin_bp.route('/api/admin/inbox/archive')
+def api_admin_inbox_archive():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    kind = (request.args.get('kind') or '').strip()
+    q = MailArchive.query
+    if kind in ('deleted', 'important'):
+        q = q.filter(MailArchive.kind == kind)
+    rows = q.order_by(MailArchive.id.desc()).limit(100).all()
+    return jsonify([{
+        'id': r.id, 'uid': r.uid, 'kind': r.kind or 'deleted',
+        'from_addr': r.from_addr,
+        'to_addr': r.to_addr, 'subject': r.subject, 'received_at': r.received_at,
+        'deleted_at': r.deleted_at.isoformat() if r.deleted_at else None,
+    } for r in rows])
+
+
+@admin_bp.route('/api/admin/inbox/archive/<int:archive_id>')
+def api_admin_inbox_archive_detail(archive_id):
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    r = MailArchive.query.get_or_404(archive_id)
+    return jsonify({
+        'id': r.id, 'uid': r.uid, 'kind': r.kind or 'deleted',
+        'from_addr': r.from_addr, 'to_addr': r.to_addr,
+        'subject': r.subject, 'received_at': r.received_at,
+        'body_text': r.body_text or '', 'body_html': r.body_html or '',
+        'deleted_at': r.deleted_at.isoformat() if r.deleted_at else None,
+    })
+
+
+@admin_bp.route('/api/admin/inbox/seen', methods=['POST'])
+def api_admin_inbox_seen():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    uids = (request.get_json(silent=True) or {}).get('uids') or []
+    if uids:
+        MailSeen.query.filter(MailSeen.uid.in_(uids)).update(
+            {MailSeen.seen: True}, synchronize_session=False)
+        db.session.commit()
+    return jsonify({'ok': True})
+
+
+@admin_bp.route('/api/admin/inbox/status')
+def api_admin_inbox_status():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    unseen = MailSeen.query.filter(MailSeen.seen == False).count()  # noqa: E712
+    priority = MailSeen.query.filter(
+        MailSeen.seen == False, MailSeen.priority == True).count()  # noqa: E712
+    return jsonify({'unseen': unseen, 'priority': priority})
+
+
+@admin_bp.route('/api/admin/push/pubkey')
+def api_admin_push_pubkey():
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    return jsonify({'publicKey': current_app.config.get('VAPID_PUBLIC_KEY') or ''})
+
+
+@admin_bp.route('/api/admin/push/subscribe', methods=['POST'])
+def api_admin_push_subscribe():
+    uid = session.get('user_id')
+    if not uid or not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    data = request.get_json(silent=True) or {}
+    keys = data.get('keys') or {}
+    endpoint = data.get('endpoint')
+    p256dh = keys.get('p256dh') or data.get('p256dh')
+    auth = keys.get('auth') or data.get('auth')
+    if not (endpoint and p256dh and auth):
+        return jsonify({'error': 'invalid subscription'}), 400
+    sub = PushSubscription.query.filter_by(user_id=uid, endpoint=endpoint).first()
+    if not sub:
+        sub = PushSubscription(user_id=uid, endpoint=endpoint, p256dh=p256dh, auth=auth)
+        db.session.add(sub)
+    else:
+        sub.p256dh = p256dh
+        sub.auth = auth
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+MAILBOX_HTML = r"""<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>관리자 메일함 - 함께사는양평</title>
+<style>
+body{margin:0;font-family:-apple-system,'Malgun Gothic',sans-serif;background:#eef2f7;color:#111827;font-size:14px}
+header{background:#12406b;color:#fff;padding:14px 22px;display:flex;align-items:center;gap:12px}
+header h1{margin:0;font-size:18px}.sp{flex:1}header a{color:#cfe4ff;text-decoration:none;font-size:13px}
+#badge{background:#e11d48;color:#fff;border-radius:12px;padding:2px 9px;font-size:12px;display:none}
+main{max-width:1180px;margin:0 auto;padding:18px}
+section{background:#fff;border:1px solid #dbe3ee;border-radius:12px;padding:14px;margin-bottom:14px}
+.tabs{display:flex;gap:6px;margin-bottom:12px}
+.tabs button{background:#f4f7fb;border:1px solid #dbe3ee;border-radius:9px;padding:8px 14px;font-weight:700;cursor:pointer;font-family:inherit}
+.tabs button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+input,textarea{padding:7px 10px;border:1px solid #dbe3ee;border-radius:8px;font-size:13px;font-family:inherit}
+button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-family:inherit;font-size:13px}
+button.danger{background:#c0261a}button.ghost{background:#f4f7fb;color:#111827;border:1px solid #dbe3ee}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid #eef1f5;padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#f4f7fb}
+tr.row{cursor:pointer}tr.row:hover{background:#f7f9fc}
+tr.unseen td{font-weight:700}
+.badge{padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700}
+.sent{background:#e7f7ee;color:#0f7a3d}.failed{background:#fdecea;color:#c0261a}.dev,.not_configured{background:#eef1f5;color:#5b6472}
+.pr{background:#fff1e6;color:#b45309}
+.muted{color:#5b6472;font-size:12px}
+.hidden{display:none}
+#detailBody{white-space:pre-wrap;background:#f7f9fc;border:1px solid #eef1f5;border-radius:10px;padding:12px;max-height:52vh;overflow:auto;font-size:13px;margin-top:10px}
+#detailSubject{margin:8px 0 0}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+tr.inline-detail td{background:#f7f9fc;padding:14px;border-bottom:2px solid #dbe3ee}
+.inline-detail .dhead{font-size:12px;color:#5b6472}
+.inline-detail .dsub{font-weight:700;margin:6px 0}
+.inline-detail pre{white-space:pre-wrap;background:#fff;border:1px solid #eef1f5;border-radius:8px;padding:10px;max-height:40vh;overflow:auto;font-size:13px;margin:8px 0;font-family:inherit}
+.transbox{margin:8px 0;border:1px solid #dbe3ee;border-radius:8px;padding:8px;background:#fffbea}
+.transbox pre{max-height:32vh;background:#fff;margin:6px 0 0}
+select.trsel{padding:6px 8px;border:1px solid #dbe3ee;border-radius:8px;font-size:12px;margin-right:4px;font-family:inherit}
+.form{display:grid;gap:8px}.form label{display:grid;grid-template-columns:70px 1fr;align-items:center;gap:8px;font-size:13px}
+.form textarea{margin-top:4px}
+#sendStatus,#pushStatus{font-size:12px}
+.selcol{width:34px;text-align:center}
+button:disabled{opacity:.5;cursor:not-allowed}
+</style></head><body>
+<header><h1>관리자 메일함</h1><span id="badge"></span><span class="sp"></span><a href="/admin">← 관리자로</a></header>
+<main>
+  <div class="tabs">
+    <button data-tab="inbox" class="on" onclick="showTab('inbox')">수신함</button>
+    <button data-tab="important" onclick="showTab('important')">중요보관함</button>
+    <button data-tab="sent" onclick="showTab('sent')">보낸 로그</button>
+    <button data-tab="archive" onclick="showTab('archive')">보관함</button>
+  </div>
+
+  <section id="tab-inbox">
+    <div class="bar">
+      <button class="ghost" onclick="loadInbox()">새로고침</button>
+      <button onclick="openCompose()">새 메일</button>
+      <button class="ghost" onclick="enablePush()">알림 켜기</button>
+      <span id="pushStatus" class="muted"></span>
+      <span class="sp"></span>
+      <span id="inboxMeta" class="muted"></span>
+    </div>
+    <div class="bar" style="margin-top:-4px">
+      <span id="selInfo" class="muted">선택 0통</span>
+      <button class="ghost" onclick="selectAll(true)">전체 선택</button>
+      <button class="ghost" onclick="selectAll(false)">선택 해제</button>
+      <button class="danger" id="bulkDel" onclick="bulkAction('delete')" disabled>선택 삭제</button>
+      <button id="bulkImp" onclick="bulkAction('important')" disabled>선택 중요보관</button>
+      <label class="muted" style="margin-left:auto;display:flex;gap:5px;align-items:center">
+        <input type="checkbox" id="hideBounce" checked onchange="loadInbox()"> 배달실패 숨기기
+      </label>
+    </div>
+    <table><thead><tr><th class="selcol"><input type="checkbox" id="selAll" onclick="selectAll(this.checked)"></th><th>시간</th><th>보낸사람</th><th>제목</th><th>크기</th><th>작업</th></tr></thead><tbody id="inboxRows"></tbody></table>
+  </section>
+
+  <section id="tab-sent" class="hidden">
+    <div class="bar"><input id="sentTo" value="admin@unocum.kr" style="width:220px"><button class="ghost" onclick="loadSent()">조회</button></div>
+    <table><thead><tr><th>시간</th><th>받는 사람</th><th>제목</th><th>상태</th></tr></thead><tbody id="sentRows"></tbody></table>
+    <div id="sentDetail" class="hidden"><div id="sentMeta" class="muted"></div><div id="sentBody" class="muted" style="white-space:pre-wrap;margin-top:8px"></div></div>
+  </section>
+
+  <section id="tab-important" class="hidden">
+    <table><thead><tr><th>보관시각</th><th>보낸사람</th><th>제목</th></tr></thead><tbody id="importantRows"></tbody></table>
+    <div id="importantDetail" class="hidden"><h3 id="importantSubject"></h3><div id="importantMeta" class="muted"></div><div id="importantBody" style="white-space:pre-wrap;background:#f7f9fc;border:1px solid #eef1f5;border-radius:10px;padding:12px;margin-top:8px;max-height:50vh;overflow:auto;font-size:13px"></div></div>
+  </section>
+
+  <section id="tab-archive" class="hidden">
+    <table><thead><tr><th>삭제시각</th><th>보낸사람</th><th>제목</th></tr></thead><tbody id="archiveRows"></tbody></table>
+    <div id="archiveDetail" class="hidden"><h3 id="archiveSubject"></h3><div id="archiveMeta" class="muted"></div><div id="archiveBody" style="white-space:pre-wrap;background:#f7f9fc;border:1px solid #eef1f5;border-radius:10px;padding:12px;margin-top:8px;max-height:50vh;overflow:auto;font-size:13px"></div></div>
+  </section>
+
+
+  <section id="composeBox" class="hidden">
+    <h3 id="composeTitle">새 메일</h3>
+    <div class="form">
+      <label>받는 사람 <input id="cTo" placeholder="name@example.com"></label>
+      <label>참조 <input id="cCc" placeholder="(선택)"></label>
+      <label>제목 <input id="cSubject"></label>
+      <textarea id="cBody" rows="12" placeholder="본문"></textarea>
+      <div class="actions">
+        <button onclick="sendMail()">보내기</button>
+        <button class="ghost" onclick="closeCompose()">취소</button>
+        <span id="sendStatus"></span>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+function esc(s){const d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
+function q(sel){return document.querySelector(sel);}
+let INBOX=[], DETAIL=null, REPLY=null, TAB='inbox';
+function showTab(name){
+  TAB=name;
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
+  document.querySelectorAll('#tab-inbox,#tab-important,#tab-sent,#tab-archive').forEach(x=>x.classList.add('hidden'));
+  q('#tab-'+name).classList.remove('hidden');
+  if(name==='sent')loadSent();
+  if(name==='archive')loadArchive();
+  if(name==='important')loadImportant();
+}
+function fmtDate(s){return (s||'').replace('T',' ').slice(0,19);}
+function fmtSize(n){return n?(Math.round(n/1024)+'KB'):'';}
+async function loadInbox(){
+  const meta=q('#inboxMeta'); if(meta)meta.textContent='불러오는 중…';
+  try{
+    const r=await fetch('/api/admin/inbox?limit=50');
+    const all=await r.json();
+    if(!Array.isArray(all)){q('#inboxRows').innerHTML='<tr><td colspan="6" class="muted">'+esc(all.error||'오류')+'</td></tr>';return;}
+    const hideBounce=q('#hideBounce')?q('#hideBounce').checked:true;
+    const rows=hideBounce?all.filter(x=>!isBounce(x)):all;
+    const hidden=all.length-rows.length;
+    INBOX=rows;
+    closeDetail();
+    const tb=q('#inboxRows'); tb.innerHTML='';
+    if(!rows.length){tb.innerHTML='<tr><td colspan="6" class="muted">메일이 없습니다.</td></tr>';}
+    rows.forEach(x=>{
+      const tr=document.createElement('tr');
+      tr.dataset.uid=x.uid;
+      tr.className='row'+(x.seen?'':' unseen');
+      tr.innerHTML='<td class="selcol"><input type="checkbox" class="rowchk" data-uid="'+esc(x.uid)+'" onclick="event.stopPropagation();updateSel()"></td>'
+        +'<td>'+esc(fmtDate(x.date))+'</td>'
+        +'<td>'+esc(x.from)+'<div class="muted">'+esc(x.from_addr)+'</div></td>'
+        +'<td>'+esc(x.subject)+' '+(x.priority?'<span class="badge pr">중요</span>':'')+'</td>'
+        +'<td>'+esc(fmtSize(x.size))+'</td>'
+        +'<td><button class="ghost" onclick="event.stopPropagation();openDetail(\''+encodeURIComponent(x.uid)+'\')">보기</button> '
+        +'<button onclick="event.stopPropagation();replyByUid(\''+encodeURIComponent(x.uid)+'\')">답장</button></td>';
+      tr.addEventListener('click',()=>openDetail(encodeURIComponent(x.uid)));
+      tb.appendChild(tr);
+    });
+    const pr=rows.filter(x=>x.priority&&!x.seen).length;
+    if(meta)meta.textContent='총 '+all.length+'통'+(hidden?(' · 배달실패 '+hidden+'통 숨김'):'')+(pr?(' · 중요 '+pr+'통'):'');
+    const sa=q('#selAll'); if(sa)sa.checked=false;
+    updateSel();
+    loadStatus();
+  }catch(e){ if(meta)meta.textContent='오류: '+e; }
+}
+let OPEN_UID=null;
+async function openDetail(uidEnc){
+  const uid=decodeURIComponent(uidEnc);
+  if(OPEN_UID===uid){ closeDetail(); return; }
+  closeDetail();
+  OPEN_UID=uid;
+  const row=Array.from(document.querySelectorAll('#inboxRows tr[data-uid]'))
+    .find(tr=>tr.dataset.uid===uid);
+  if(!row) return;
+  const tr=document.createElement('tr'); tr.className='inline-detail';
+  const td=document.createElement('td'); td.colSpan=6;
+  td.innerHTML='<div class="muted">불러오는 중…</div>';
+  tr.appendChild(td); row.after(tr);
+  try{
+    const r=await fetch('/api/admin/inbox/detail?uid='+encodeURIComponent(uid));
+    const d=await r.json();
+    if(!r.ok){td.textContent=d.error||'메일을 열 수 없습니다.';return;}
+    DETAIL=d;
+    td.innerHTML='';
+    const head=document.createElement('div'); head.className='dhead';
+    head.textContent=fmtDate(d.date)+' · '+d.from+' <'+d.from_addr+'> · '+d.to_addr;
+    const sub=document.createElement('div'); sub.className='dsub';
+    sub.textContent=d.subject||'(제목 없음)';
+    const pre=document.createElement('pre');
+    pre.textContent=d.body_text||'(본문 없음)';
+    const att=document.createElement('div'); att.className='dhead';
+    att.textContent=(d.attachments&&d.attachments.length)?('첨부: '+d.attachments.join(', ')):'';
+    const note=document.createElement('div'); note.className='dhead';
+    note.textContent=isBounce(d)?'※ 배달 실패 알림 메일입니다. 원문 발신자에게 답장하려면 본문의 원문 주소를 확인해 주세요.':'';
+    const trans=document.createElement('div'); trans.className='transbox hidden';
+    const trHead=document.createElement('div'); trHead.className='dhead';
+    const trPre=document.createElement('pre');
+    trans.append(trHead,trPre);
+    const act=document.createElement('div'); act.className='actions';
+    const rb=document.createElement('button'); rb.textContent='답장'; rb.onclick=replyCurrent;
+    const sb=document.createElement('button'); sb.textContent='편지로 공유'; sb.onclick=shareCurrent;
+    const trSel=document.createElement('select'); trSel.className='trsel';
+    trSel.innerHTML='<option value="ko">한국어</option><option value="en">English</option><option value="ja">日本語</option><option value="zh">中文</option>';
+    const trBtn=document.createElement('button'); trBtn.textContent='번역';
+    trBtn.onclick=()=>translateDetail(d,trSel.value,trHead,trPre,trans);
+    const db=document.createElement('button'); db.className='danger'; db.textContent='삭제'; db.onclick=deleteCurrent;
+    const cb=document.createElement('button'); cb.className='ghost'; cb.textContent='닫기'; cb.onclick=closeDetail;
+    act.append(rb,sb,trSel,trBtn,db,cb);
+    td.append(head,sub,pre,trans,att,note,act);
+    row.classList.remove('unseen');
+    const it=INBOX.find(x=>x.uid===uid); if(it)it.seen=true;
+    loadStatus();
+  }catch(e){td.textContent='오류: '+e;}
+}
+function closeDetail(){
+  document.querySelectorAll('tr.inline-detail').forEach(x=>x.remove());
+  OPEN_UID=null; DETAIL=null;
+}
+async function replyByUid(uidEnc){
+  const uid=decodeURIComponent(uidEnc);
+  const r=await fetch('/api/admin/inbox/detail?uid='+encodeURIComponent(uid));
+  const d=await r.json();
+  if(!r.ok){alert(d.error||'메일을 열 수 없습니다.');return;}
+  openReply(d);
+}
+function replyCurrent(){ if(DETAIL) openReply(DETAIL); }
+async function translateDetail(d,target,head,pre,box){
+  const text=(d.body_text||'').trim();
+  if(!text){alert('번역할 본문이 없습니다.');return;}
+  const names={ko:'한국어',en:'English',ja:'日本語',zh:'中文'};
+  box.classList.remove('hidden');
+  head.textContent='번역 중…';
+  pre.textContent='';
+  try{
+    const r=await fetch('/api/admin/inbox/translate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:text,target:target})});
+    const x=await r.json();
+    if(!r.ok){head.textContent='번역 실패';pre.textContent=x.error||'';return;}
+    head.textContent='번역 · '+(names[x.target]||target)+(x.cached?' (캐시)':'');
+    pre.textContent=x.text||'';
+  }catch(e){head.textContent='번역 실패';pre.textContent=String(e);}
+}
+function shareCurrent(){
+  if(!DETAIL) return;
+  REPLY=null;
+  q('#composeTitle').textContent='편지로 공유';
+  q('#cTo').value='';
+  q('#cCc').value='';
+  q('#cSubject').value='[공유] '+(DETAIL.subject||'');
+  q('#cBody').value='아래 메일을 공유합니다.\n\n'
+    +'보낸사람: '+(DETAIL.from||'')+' <'+(DETAIL.from_addr||'')+'>\n'
+    +'날짜: '+(DETAIL.date||'')+'\n'
+    +'제목: '+(DETAIL.subject||'')+'\n\n---\n'
+    +(DETAIL.body_text||'');
+  q('#sendStatus').textContent='';
+  q('#composeBox').classList.remove('hidden');
+  q('#composeBox').scrollIntoView({behavior:'smooth'});
+}
+function isBounce(x){
+  const f=(x.from_addr||'').toLowerCase();
+  const s=(x.subject||'').toLowerCase();
+  return f.includes('mailer-daemon')||f.includes('postmaster')||f.includes('mail-daemon')
+    || s.includes('mail delivery')||s.includes('undelivered mail')
+    || s.includes('delivery status')||s.includes('returned to sender');
+}
+function selectAll(v){
+  document.querySelectorAll('#inboxRows .rowchk').forEach(c=>{c.checked=v;});
+  const sa=q('#selAll'); if(sa)sa.checked=v;
+  updateSel();
+}
+function selectedUids(){
+  return Array.from(document.querySelectorAll('#inboxRows .rowchk:checked')).map(c=>c.dataset.uid);
+}
+function updateSel(){
+  const n=selectedUids().length;
+  const info=q('#selInfo'); if(info)info.textContent='선택 '+n+'통';
+  const bd=q('#bulkDel'), bi=q('#bulkImp');
+  if(bd)bd.disabled=n===0;
+  if(bi)bi.disabled=n===0;
+}
+async function bulkAction(action){
+  const uids=selectedUids();
+  if(!uids.length){alert('메일을 선택해 주세요.');return;}
+  const label=action==='important'?'중요보관함으로 이동':'삭제';
+  if(!confirm('선택한 '+uids.length+'통을 '+label+'합니다.\n(로컬 보관 후 서버 메일함에서 삭제됩니다) 계속할까요?'))return;
+  try{
+    const r=await fetch('/api/admin/inbox/bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:action,uids:uids})});
+    const d=await r.json();
+    if(!r.ok){alert('실패: '+(d.error||''));return;}
+    alert(label+' 완료: 보관 '+d.archived+'통, 서버삭제 '+d.deleted+'통');
+    loadInbox();
+    if(action==='important')loadImportant(); else loadArchive();
+  }catch(e){alert('오류: '+e);}
+}
+function openReply(d){
+  REPLY=d;
+  q('#composeTitle').textContent='답장';
+  q('#cTo').value=d.from_addr||'';
+  q('#cCc').value='';
+  q('#cSubject').value='Re: '+(d.subject||'');
+  q('#cBody').value='\n\n--- 원문 ---\n'+(d.body_text||'').slice(0,4000);
+  q('#sendStatus').textContent='';
+  q('#composeBox').classList.remove('hidden');
+  q('#composeBox').scrollIntoView({behavior:'smooth'});
+}
+function openCompose(){
+  REPLY=null;
+  q('#composeTitle').textContent='새 메일';
+  q('#cTo').value='';q('#cCc').value='';q('#cSubject').value='';q('#cBody').value='';
+  q('#sendStatus').textContent='';
+  q('#composeBox').classList.remove('hidden');
+  q('#composeBox').scrollIntoView({behavior:'smooth'});
+}
+function closeCompose(){q('#composeBox').classList.add('hidden');}
+async function sendMail(){
+  const payload={to:q('#cTo').value.trim(),cc:q('#cCc').value.trim(),subject:q('#cSubject').value.trim(),body:q('#cBody').value};
+  if(REPLY&&REPLY.message_id){payload.in_reply_to=REPLY.message_id;payload.references=REPLY.message_id;}
+  q('#sendStatus').textContent='보내는 중…';
+  try{
+    const r=await fetch('/api/admin/inbox/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const d=await r.json();
+    if(!r.ok){q('#sendStatus').textContent='실패: '+(d.error||'');return;}
+    q('#sendStatus').textContent='발송 완료';
+    setTimeout(closeCompose,800);
+  }catch(e){q('#sendStatus').textContent='실패: '+e;}
+}
+async function deleteCurrent(){
+  if(!DETAIL)return;
+  if(!confirm('서버 메일함에서 삭제합니다. 되돌릴 수 없습니다. (삭제 전 로컬 보관함에 보관됩니다) 계속할까요?'))return;
+  try{
+    const r=await fetch('/api/admin/inbox/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({uid:DETAIL.uid})});
+    const d=await r.json();
+    if(!r.ok){alert('삭제 실패: '+(d.error||''));return;}
+    alert('삭제되었습니다. (보관함 ID '+(d.archive_id||'')+')');
+    closeDetail();loadInbox();loadArchive();
+  }catch(e){alert('오류: '+e);}
+}
+async function loadSent(){
+  const to=q('#sentTo').value.trim();
+  const qs=new URLSearchParams({limit:'100'}); if(to)qs.set('to',to);
+  const r=await fetch('/api/admin/mailbox?'+qs.toString());
+  const rows=await r.json();
+  const tb=q('#sentRows'); tb.innerHTML='';
+  if(!Array.isArray(rows)||!rows.length){tb.innerHTML='<tr><td colspan="4" class="muted">기록이 없습니다.</td></tr>';return;}
+  rows.forEach(x=>{
+    const tr=document.createElement('tr');tr.className='row';
+    tr.innerHTML='<td>'+esc(fmtDate(x.created_at))+'</td><td>'+esc(x.to)+'</td><td>'+esc(x.subject)+'</td><td><span class="badge '+esc(x.status)+'">'+esc(x.status)+'</span></td>';
+    tr.addEventListener('click',async()=>{
+      const r=await fetch('/api/admin/mailbox/'+x.id); const d=await r.json();
+      q('#sentMeta').textContent=fmtDate(d.created_at)+' · '+d.to+' · '+d.status+(d.error?(' · '+d.error):'');
+      q('#sentBody').textContent='제목: '+(d.subject||'')+'\n\n'+(d.body||'');
+      q('#sentDetail').classList.remove('hidden');
+    });
+    tb.appendChild(tr);
+  });
+}
+async function loadArchive(){
+  const r=await fetch('/api/admin/inbox/archive?kind=deleted');
+  const rows=await r.json();
+  const tb=q('#archiveRows'); tb.innerHTML='';
+  if(!Array.isArray(rows)||!rows.length){tb.innerHTML='<tr><td colspan="3" class="muted">보관된 메일이 없습니다.</td></tr>';return;}
+  rows.forEach(x=>{
+    const tr=document.createElement('tr');tr.className='row';
+    tr.innerHTML='<td>'+esc(fmtDate(x.deleted_at))+'</td><td>'+esc(x.from_addr)+'</td><td>'+esc(x.subject)+'</td>';
+    tr.addEventListener('click',async()=>{
+      const r=await fetch('/api/admin/inbox/archive/'+x.id); const d=await r.json();
+      q('#archiveSubject').textContent=d.subject||'(제목 없음)';
+      q('#archiveMeta').textContent=fmtDate(d.received_at)+' · '+d.from_addr+' · 삭제 '+fmtDate(d.deleted_at);
+      q('#archiveBody').textContent=d.body_text||'(본문 없음)';
+      q('#archiveDetail').classList.remove('hidden');
+    });
+    tb.appendChild(tr);
+  });
+}
+async function loadImportant(){
+  const r=await fetch('/api/admin/inbox/archive?kind=important');
+  const rows=await r.json();
+  const tb=q('#importantRows'); tb.innerHTML='';
+  if(!Array.isArray(rows)||!rows.length){tb.innerHTML='<tr><td colspan="3" class="muted">중요보관된 메일이 없습니다.</td></tr>';return;}
+  rows.forEach(x=>{
+    const tr=document.createElement('tr');tr.className='row';
+    tr.innerHTML='<td>'+esc(fmtDate(x.deleted_at))+'</td><td>'+esc(x.from_addr)+'</td><td>'+esc(x.subject)+'</td>';
+    tr.addEventListener('click',async()=>{
+      const r=await fetch('/api/admin/inbox/archive/'+x.id); const d=await r.json();
+      q('#importantSubject').textContent=d.subject||'(제목 없음)';
+      q('#importantMeta').textContent=fmtDate(d.received_at)+' · '+d.from_addr+' · 보관 '+fmtDate(d.deleted_at);
+      q('#importantBody').textContent=d.body_text||'(본문 없음)';
+      q('#importantDetail').classList.remove('hidden');
+    });
+    tb.appendChild(tr);
+  });
+}
+async function loadStatus(){
+  try{
+    const r=await fetch('/api/admin/inbox/status'); const d=await r.json();
+    const b=q('#badge');
+    if(d.unseen>0){b.textContent='새 메일 '+d.unseen;b.style.display='inline-block';}else{b.style.display='none';}
+    if(d.priority>0){b.textContent='중요 '+d.priority+' · 새 메일 '+d.unseen;}
+  }catch(e){}
+}
+function urlBase64ToUint8Array(base64String){
+  const padding='='.repeat((4-base64String.length%4)%4);
+  const base64=(base64String+padding).replace(/-/g,'+').replace(/_/g,'/');
+  const raw=atob(base64); const arr=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)arr[i]=raw.charCodeAt(i);
+  return arr;
+}
+async function enablePush(){
+  const st=q('#pushStatus'); st.textContent='알림 설정 중…';
+  try{
+    if(!('serviceWorker' in navigator)||!('PushManager' in window)){st.textContent='이 브라우저는 알림을 지원하지 않습니다.';return;}
+    const pk=await (await fetch('/api/admin/push/pubkey')).json();
+    if(!pk.publicKey){st.textContent='VAPID 공개키가 설정되지 않았습니다.';return;}
+    const reg=await navigator.serviceWorker.register('/sw.js',{scope:'/'});
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub){sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(pk.publicKey)});}
+    const r=await fetch('/api/admin/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sub)});
+    st.textContent=r.ok?'알림이 켜졌습니다.':'알림 등록 실패';
+  }catch(e){st.textContent='알림 설정 실패: '+e;}
+}
+(function(){
+  const uid=new URLSearchParams(location.search).get('uid');
+  loadInbox();loadStatus();
+  if(uid)openDetail(encodeURIComponent(uid));
+  setInterval(loadStatus,60000);
+})();
+</script>
+</body></html>"""
 
 @admin_bp.route('/api/admin/post/<int:post_id>')
 def api_admin_post_detail(post_id):

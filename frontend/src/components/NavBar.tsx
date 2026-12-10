@@ -33,11 +33,30 @@ export default function NavBar() {
     : host === 'test.unocum.kr' ? '함께사는테스트' : '함께사는양평'
 
   const [notif, setNotif] = useState({ memos: 0, notices: 0, friend_requests: 0, ai_broadcasts: 0, unread_friend_letters: 0, unread_notices: 0 })
+  const [mailUnread, setMailUnread] = useState(0)
+  const [mailPriority, setMailPriority] = useState(0)
   const prevRef = useRef({ memos: 0, notices: 0, friend_requests: 0, ai_broadcasts: 0, unread_friend_letters: 0, unread_notices: 0 })
   const [toasts, setToasts] = useState<{ id: number; type: string; msg: string }[]>([])
   const toastIdRef = useRef(0)
   const [searchOpen, setSearchOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
+
+  // 운영진: 관리자 메일함 새 메일 수
+  useEffect(() => {
+    if (!user || !['admin', 'leader'].includes((user as any).role || '')) {
+      setMailUnread(0); setMailPriority(0); return
+    }
+    let alive = true
+    const load = () => {
+      fetch('/api/admin/inbox/status', { cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => { if (alive && d) { setMailUnread(d.unseen || 0); setMailPriority(d.priority || 0) } })
+        .catch(() => {})
+    }
+    load()
+    const t = setInterval(load, 60000)
+    return () => { alive = false; clearInterval(t) }
+  }, [user])
 
   // 통벗 웨이크워드: "통벗"이라고 부르면 채팅창이 앞으로 뜸
   const [wakeOn, setWakeOn] = useState(() => {
@@ -360,7 +379,9 @@ export default function NavBar() {
               }
               return (
               <li className="nav-item dropdown mx-1">
-                <a className="nav-link dropdown-toggle px-2" href="#" data-bs-toggle="dropdown">관리</a>
+                <a className="nav-link dropdown-toggle px-2" href="#" data-bs-toggle="dropdown">관리
+                  {mailUnread > 0 && <span className="badge bg-danger ms-1" title={'새 관리자 메일' + (mailPriority > 0 ? ` · 중요 ${mailPriority}` : '')}>{mailUnread}</span>}
+                </a>
                 <ul className="dropdown-menu border-0 shadow">
                   <li style={{ fontSize: '0.7rem', fontWeight: 700, color: '#27ae60', textTransform: 'uppercase', letterSpacing: 1, padding: '6px 16px 2px' }}>관리</li>
                   {hasPage('admin_proposals') && <li><a className="dropdown-item" href="/admin">누구의꿈(관리)</a></li>}
@@ -374,6 +395,11 @@ export default function NavBar() {
                   <li><div className="dropdown-divider"></div></li>
                   {(user?.role === 'admin' || user?.role === 'leader') && (
                     <li><a className="dropdown-item" href="/admin/usage">📊 사용분석</a></li>
+                  )}
+                  {(user?.role === 'admin' || user?.role === 'leader') && (
+                    <li><a className="dropdown-item" href="/admin/mailbox">📬 관리자 메일함
+                      {mailUnread > 0 && <span className="badge bg-danger ms-2">{mailUnread}</span>}
+                    </a></li>
                   )}
                   <li><a className="dropdown-item" href="/admin/ai-chat">🤖 관리자 AI</a></li>
                   <li><a className="dropdown-item" href="/admin/ai-feedback">📋 AI 피드백</a></li>

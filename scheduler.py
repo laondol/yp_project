@@ -48,6 +48,101 @@ def run_notification_scheduler(app):
         time.sleep(30)
 
 
+def _check_admin_mail(app):
+    from datetime import datetime
+    from urllib.parse import quote
+    from models import db, MailSeen, User, PushSubscription
+    from services import mailbox_pop3 as mb
+    from services.push import send_push
+
+    uids = mb.uid_list()
+    if not uids:
+        return
+    rows = mb.list_inbox(limit=min(100, len(uids)))
+    baseline = MailSeen.query.filter_by(uid='__baseline__').first()
+    if not baseline:
+        known0 = {row[0] for row in MailSeen.query.with_entities(MailSeen.uid).all()}
+        for r in rows:
+            if r['uid'] in known0:
+                continue
+            db.session.add(MailSeen(
+                uid=r['uid'], from_addr=r.get('from_addr'),
+                subject=r.get('subject'), received_at=r.get('date'),
+                priority=False, seen=True, notified_at=datetime.now()))
+        db.session.add(MailSeen(
+            uid='__baseline__', from_addr='', subject='(baseline)',
+            received_at='', priority=False, seen=True,
+            notified_at=datetime.now()))
+        db.session.commit()
+        print(f'[MAIL] baseline {len(rows)} messages')
+        return
+
+    known = {row[0] for row in MailSeen.query.with_entities(MailSeen.uid).all()}
+    new = [r for r in rows if r['uid'] not in known]
+    if not new:
+        return
+
+    kw = [k.strip() for k in (app.config.get('MAIL_ADMIN_KEYWORDS') or '').split(',') if k.strip()]
+    priority_any = False
+    for r in new:
+        pr = mb.classify_priority(r.get('from_addr'), r.get('subject'), kw)
+        priority_any = priority_any or pr
+        db.session.add(MailSeen(
+            uid=r['uid'], from_addr=r.get('from_addr'),
+            subject=r.get('subject'), received_at=r.get('date'),
+            priority=pr, seen=False, notified_at=datetime.now()))
+    db.session.commit()
+
+    self_addr = (app.config.get('POP3_USER') or app.config.get('SMTP_USERNAME') or '').lower()
+    notify = []
+    for r in new:
+        frm = (r.get('from_addr') or '').lower()
+        subj = r.get('subject') or ''
+        if frm == self_addr:
+            continue
+        if subj.startswith('[함께사는양평]') or subj.startswith('[심리상담]') or subj.startswith('[관리자]'):
+            continue
+        notify.append(r)
+    if not notify:
+        return
+
+    admins = User.query.filter(User.role.in_(['admin', 'leader'])).all()
+    if not admins:
+        return
+    subs = PushSubscription.query.filter(
+        PushSubscription.user_id.in_([a.id for a in admins])).all()
+    if not subs:
+        print(f'[MAIL] new {len(notify)} but no push subscriptions')
+        return
+
+    first = notify[0]
+    title = '[중요] 새 관리자 메일' if priority_any else '새 관리자 메일'
+    body = f"{first.get('from')}: {first.get('subject')}"
+    if len(notify) > 1:
+        body += f" 외 {len(notify) - 1}통"
+    url = '/admin/mailbox?uid=' + quote(first.get('uid') or '')
+    ok = 0
+    for sub in subs:
+        if send_push(sub, title, body, url):
+            ok += 1
+    print(f'[MAIL] new {len(notify)} · push {ok}/{len(subs)}')
+
+
+def run_admin_mail_scheduler(app):
+    time.sleep(20)
+    while True:
+        try:
+            with app.app_context():
+                _check_admin_mail(app)
+        except Exception as e:
+            print(f'[MAIL] error: {e}')
+        try:
+            interval = int(app.config.get('MAIL_ALERT_INTERVAL', 180))
+        except Exception:
+            interval = 180
+        time.sleep(max(60, interval))
+
+
 def run_route_recalc_scheduler(app):
     time.sleep(60)
     while True:
@@ -594,6 +689,7 @@ def main():
 
     threading.Thread(target=run_cache_scheduler, args=(app,), daemon=True).start()
     threading.Thread(target=run_notification_scheduler, args=(app,), daemon=True).start()
+    threading.Thread(target=run_admin_mail_scheduler, args=(app,), daemon=True).start()
     threading.Thread(target=run_route_recalc_scheduler, args=(app,), daemon=True).start()
     # RAG 재구축은 yp_rag 서버 시작 시 자체 수행하므로 중복 제거 (타임아웃 오류 해결)
     threading.Thread(target=run_rag_rebuild_scheduler, args=(app,), daemon=True).start()
