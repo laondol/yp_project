@@ -3,7 +3,7 @@ import os
 import re
 from flask import Blueprint, request, jsonify, session, current_app
 from models import db, YardPost, YardComment, YardOrg, YardSchedule, VillageEvent, User
-from route_modules.common import author_email_for, view_email, has_page_access
+from route_modules.common import author_email_for, view_email
 from datetime import datetime, timedelta
 
 yard_bp = Blueprint('yard_bp', __name__)
@@ -424,11 +424,12 @@ def api_yard_list():
 
 
 def _require_admin():
-    if session.get('role') in ('admin', 'leader'):
-        return True
-    if session.get('user_id'):
-        return has_page_access('yard')
-    return False
+    """마당 내용 수정은 관리자(admin/leader)만 가능.
+
+    과거에는 'yard' 페이지관리자(managed_pages)에게도 허용했으나,
+    일반 사용자에게 수정 권한이 열리지 않도록 관리자로 제한한다.
+    """
+    return session.get('role') in ('admin', 'leader')
 
 
 @yard_bp.route('/api/yard', methods=['POST'])

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
 
 interface YardExtraSchedule {
   id: number; display: string
@@ -17,6 +18,7 @@ const isAlldayValue = (dt: string): boolean => !dt.includes('T') || dt.endsWith(
 export default function YardEditPage() {
   const [params] = useSearchParams()
   const editId = params.get('id')
+  const { user, loading: authLoading } = useAuth()
 
   const [loading, setLoading] = useState(!!editId)
   const [fTitle, setFTitle] = useState('')
@@ -146,6 +148,18 @@ export default function YardEditPage() {
       }
     } catch { setMsg('오류가 발생했습니다.'); setMsgOk(false) }
     setSaving(false)
+  }
+
+  const isAdminUser = !!user && (user.role === 'admin' || user.role === 'leader')
+  if (authLoading) {
+    return <div className="container mt-4"><div className="text-muted">확인 중…</div></div>
+  }
+  if (!isAdminUser) {
+    return (
+      <div className="container mt-4">
+        <div className="alert alert-danger mb-0">관리자만 마당 내용을 수정할 수 있습니다.</div>
+      </div>
+    )
   }
 
   return (

@@ -68,10 +68,7 @@ export default function YardPage() {
   const [me, setMe] = useState<{ id: number } | null>(null)
   const myId = me?.id ?? (authUser as any)?.id ?? null
   const lastPosRef = useRef<{ lat: number; lng: number } | null>(null)
-  const canEditYard = !!authUser && (
-    authUser.role === 'admin' || authUser.role === 'leader' ||
-    (authUser.managed_pages || []).includes('yard')
-  )
+  const canEditYard = !!authUser && (authUser.role === 'admin' || authUser.role === 'leader')
 
   // 댓글 모달
   const [commentPost, setCommentPost] = useState<YardItem | null>(null)

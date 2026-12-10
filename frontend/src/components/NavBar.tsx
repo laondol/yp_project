@@ -391,7 +391,7 @@ export default function NavBar() {
                   {hasPage('admin_stores') && <li><a className="dropdown-item" href="/admin/stores">🏪 동네가게(관리)</a></li>}
                   {hasPage('admin_alerts') && <li><a className="dropdown-item" href="/admin/alerts">🚨 알림(관리)</a></li>}
                   {hasPage('admin_construction') && <li><a className="dropdown-item" href="/admin/construction-notices">🚧 공사알림(관리)</a></li>}
-                  {hasPage('yard') && <li><a className="dropdown-item" href="/admin/yard">🌾 마당(관리)</a></li>}
+                  {(user?.role === 'admin' || user?.role === 'leader') && <li><a className="dropdown-item" href="/admin/yard">🌾 마당(관리)</a></li>}
                   <li><div className="dropdown-divider"></div></li>
                   {(user?.role === 'admin' || user?.role === 'leader') && (
                     <li><a className="dropdown-item" href="/admin/usage">📊 사용분석</a></li>
