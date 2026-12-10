@@ -87,6 +87,7 @@ import AiChatPage from './pages/AiChatPage'
 import ChatPage from './pages/ChatPage'
 import TongBotChatPage from './pages/TongBotChatPage'
 import ViewPage from './pages/ViewPage'
+import PostEditPage from './pages/PostEditPage'
 import SearchPage from './pages/SearchPage'
 import LegalIssuesPage from './pages/LegalIssuesPage'
 import LegalIssueWritePage from './pages/LegalIssueWritePage'
@@ -212,6 +213,7 @@ export default function App() {
             <Route path="/ai/chat" element={<RoleRoute roles={['admin', 'leader']}><AiChatPage /></RoleRoute>} />
             <Route path="/chat" element={<ProtectedRoute><ChatPage /></ProtectedRoute>} />
             <Route path="/bot/chat" element={<ProtectedRoute><TongBotChatPage /></ProtectedRoute>} />
+            <Route path="/post/edit/:postId" element={<ProtectedRoute><PostEditPage /></ProtectedRoute>} />
             <Route path="/post/:postId" element={<ProtectedRoute><ViewPage /></ProtectedRoute>} />
             <Route path="/search" element={<ProtectedRoute><SearchPage /></ProtectedRoute>} />
             <Route path="/epub" element={<ProtectedRoute><EpubList /></ProtectedRoute>} />

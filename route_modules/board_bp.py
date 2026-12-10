@@ -133,6 +133,9 @@ def edit_post(post_id):
     if post.user_id != session['user_id'] and not can_manage:
         return "권한 없음", 403
 
+    if request.method == 'GET':
+        return _serve_spa()
+
     if request.method == 'POST':
         post.title = request.form['title']
         post.content = request.form['content']
