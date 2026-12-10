@@ -423,13 +423,30 @@ def api_yard_list():
     return jsonify({'items': items})
 
 
-def _require_admin():
-    """마당 내용 수정은 관리자(admin/leader)만 가능.
+def _can_edit_yard():
+    """마당 내용 수정 권한.
 
-    과거에는 'yard' 페이지관리자(managed_pages)에게도 허용했으나,
-    일반 사용자에게 수정 권한이 열리지 않도록 관리자로 제한한다.
+    - leader: 허용
+    - managed_pages에 'yard'가 있는 마당 담당자: 허용
+    - role=admin 이면서 다른 페이지 담당이 없는 순수 관리자: 허용
+
+    페이지관리자 권한을 하나라도 받으면 role이 admin으로 바뀌므로,
+    role만으로 판단하면 마을지기·법률 등 다른 담당자까지 마당을 수정하게 된다.
     """
-    return session.get('role') in ('admin', 'leader')
+    uid = session.get('user_id')
+    user = db.session.get(User, uid) if uid else None
+    if not user:
+        return False
+    if user.role == 'leader':
+        return True
+    pages = [p.strip() for p in (user.managed_pages or '').split(',') if p.strip()]
+    if 'yard' in pages:
+        return True
+    return user.role == 'admin' and not pages
+
+
+def _require_admin():
+    return _can_edit_yard()
 
 
 @yard_bp.route('/api/yard', methods=['POST'])

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
+import { canEditYard } from '../lib/yardPermission'
 
 interface YardExtraSchedule {
   id: number; display: string
@@ -150,7 +151,7 @@ export default function YardEditPage() {
     setSaving(false)
   }
 
-  const isAdminUser = !!user && (user.role === 'admin' || user.role === 'leader')
+  const isAdminUser = canEditYard(user)
   if (authLoading) {
     return <div className="container mt-4"><div className="text-muted">확인 중…</div></div>
   }

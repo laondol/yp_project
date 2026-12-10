@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { formatKST } from '../utils/format'
+import { useAuth } from '../contexts/AuthContext'
+import { canEditYard } from '../lib/yardPermission'
 
 interface YardAdminItem {
   id: string; db_id: number
@@ -25,6 +27,7 @@ interface YardOrgItem {
 }
 
 export default function AdminYard() {
+  const { user, loading: authLoading } = useAuth()
   const [items, setItems] = useState<YardAdminItem[]>([])
   const [orgs, setOrgs] = useState<YardOrgItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -245,6 +248,17 @@ export default function AdminYard() {
     if (end < total - 1) pages.push('...')
     pages.push(total)
     return pages
+  }
+
+  if (authLoading) {
+    return <div className="container mt-4"><div className="text-muted">확인 중…</div></div>
+  }
+  if (!canEditYard(user)) {
+    return (
+      <div className="container mt-4">
+        <div className="alert alert-danger mb-0">마당 관리 권한이 없습니다.</div>
+      </div>
+    )
   }
 
   return (

@@ -5,6 +5,7 @@ import ShareReport from './ShareReport'
 import ShareEdit from './ShareEdit'
 import AuthorName from '../components/AuthorName'
 import { useAuth } from '../contexts/AuthContext'
+import { canEditYard as canEditYardUser } from '../lib/yardPermission'
 import useNoCopy from '../lib/noCopy'
 
 interface YardExtraSchedule {
@@ -68,7 +69,7 @@ export default function YardPage() {
   const [me, setMe] = useState<{ id: number } | null>(null)
   const myId = me?.id ?? (authUser as any)?.id ?? null
   const lastPosRef = useRef<{ lat: number; lng: number } | null>(null)
-  const canEditYard = !!authUser && (authUser.role === 'admin' || authUser.role === 'leader')
+  const canEditYard = canEditYardUser(authUser)
 
   // 댓글 모달
   const [commentPost, setCommentPost] = useState<YardItem | null>(null)
