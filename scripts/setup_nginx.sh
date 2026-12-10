@@ -1,53 +1,37 @@
 #!/bin/bash
 # ============================================================
-# nginx 설정 자동 생성/적용 (서버에서 실행)
+# nginx 점검 스크립트 (기본: 읽기 전용 · 설정을 절대 수정하지 않음)
 #
-# 동작 원칙 (운영 설정 보호):
-#   1) 이미 해당 도메인의 nginx 설정(server_name)이 있으면 → 그대로 두고 건너뜀
-#      (location / 가 Flask로 프록시되므로 /admin/mailbox 도 자동 포함됨)
-#   2) 설정이 전혀 없을 때만 새로 생성 (기존 파일은 백업)
-#   3) nginx -t 실패 시 백업으로 자동 복원
+# 배경: 과거 nginx 설정을 자동 교체했다가 서비스 장애가 발생한 이력이 있어
+#       기본 동작을 "점검만" 으로 제한합니다.
 #
-# 사용법:
-#   bash scripts/setup_nginx.sh
-#   MAIL_DOMAIN=unocum.kr MAIL_ALT_DOMAIN=www.unocum.kr bash scripts/setup_nginx.sh
-#   MAIL_NGINX_FORCE=1 bash scripts/setup_nginx.sh   # 기존 설정이 있어도 재생성
+# 기본 실행:
+#   bash scripts/setup_nginx.sh          # 읽기 전용 점검만
+#
+# 설정 파일을 실제로 "새로 만들기"는 아래 두 조건을 모두 줬을 때만:
+#   MAIL_NGINX_WRITE=1 MAIL_NGINX_NEW_ONLY=1 bash scripts/setup_nginx.sh
+#   - 해당 도메인 설정이 nginx에 전혀 없을 때만 생성
+#   - 기존 파일은 덮어쓰지 않음 (다른 파일명 사용)
+#   - nginx -t 실패 시 생성한 파일만 제거하고 원상복구
+#
+# 기존 설정 교체/덮어쓰기 기능은 제공하지 않습니다.
 # ============================================================
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
-PROJECT_DIR="$(pwd)"
 
 DOMAIN="${MAIL_DOMAIN:-unocum.kr}"
 ALT_DOMAIN="${MAIL_ALT_DOMAIN:-www.$DOMAIN}"
 UPSTREAM="${MAIL_UPSTREAM:-}"
-FORCE="${MAIL_NGINX_FORCE:-0}"
+WRITE="${MAIL_NGINX_WRITE:-0}"
+NEW_ONLY="${MAIL_NGINX_NEW_ONLY:-0}"
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
 
 if ! command -v nginx >/dev/null 2>&1; then
-  echo "[NGINX] 호스트 nginx 없음 → 자동 생성 건너뜀 (기존 리버스 프록시 사용)"
+  echo "[NGINX] 호스트 nginx 없음 → 점검 건너뜀 (기존 리버스 프록시 사용 중)"
   exit 0
 fi
 
-NGINX_ROOT="$($SUDO nginx -T 2>/dev/null | grep -m1 -E '^# configuration file /etc/nginx/nginx.conf' >/dev/null && echo /etc/nginx || echo /etc/nginx)"
-SITES_AVAILABLE="$NGINX_ROOT/sites-available"
-SITES_ENABLED="$NGINX_ROOT/sites-enabled"
-if $SUDO test -d "$SITES_ENABLED"; then :; else
-  echo "[NGINX] sites-enabled 디렉터리 없음 → 자동 생성 건너뜀"
-  exit 0
-fi
-
-# 1) 이미 이 도메인을 서비스하는 설정이 있는지 확인
-EXISTING="$($SUDO grep -rlE "server_name[^;]*[[:space:]]${DOMAIN//./\\.}([[:space:];]|$)" \
-  "$SITES_ENABLED" 2>/dev/null | head -1 || true)"
-if [ -n "$EXISTING" ] && [ "$FORCE" != "1" ]; then
-  echo "[NGINX] 기존 설정 발견: $EXISTING"
-  echo "        → 설정을 변경하지 않고 건너뜁니다. (/admin/mailbox 는 기존 location / 로 프록시됨)"
-  echo "        강제 재생성: MAIL_NGINX_FORCE=1 bash scripts/setup_nginx.sh"
-  exit 0
-fi
-
-# 2) 업스트림 자동 감지
 if [ -z "$UPSTREAM" ]; then
   if curl -sf -m 3 http://127.0.0.1:5000/api/version >/dev/null 2>&1; then
     UPSTREAM="127.0.0.1:5000"
@@ -58,84 +42,55 @@ if [ -z "$UPSTREAM" ]; then
   fi
 fi
 
-CERT="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
-KEY="/etc/letsencrypt/live/$DOMAIN/privkey.pem"
-HTTPS=0
-if $SUDO test -f "$CERT" && $SUDO test -f "$KEY"; then HTTPS=1; fi
+echo "[NGINX] 모드: 점검(읽기 전용) · domain=$DOMAIN · upstream=$UPSTREAM"
 
-CONFIG="$SITES_AVAILABLE/yp_project"
-ENABLED="$SITES_ENABLED/yp_project"
-BACKUP=""
-if $SUDO test -f "$CONFIG"; then
-  BACKUP="$CONFIG.bak.$(date +%Y%m%d_%H%M%S)"
-  $SUDO cp -a "$CONFIG" "$BACKUP"
-  echo "[NGINX] 기존 설정 백업: $BACKUP"
-fi
-
-if [ "$HTTPS" = "1" ]; then
-  echo "[NGINX] HTTPS 설정 생성 (domain=$DOMAIN, upstream=$UPSTREAM)"
-  $SUDO tee "$CONFIG" >/dev/null <<EOF
-server {
-    listen 80;
-    server_name $DOMAIN $ALT_DOMAIN;
-    return 301 https://\$host\$request_uri;
-}
-
-server {
-    listen 443 ssl;
-    server_name $DOMAIN $ALT_DOMAIN;
-
-    ssl_certificate $CERT;
-    ssl_certificate_key $KEY;
-    include /etc/letsencrypt/options-ssl-nginx.conf;
-    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
-
-    client_max_body_size 55m;
-
-    location = /api/upload/file {
-        proxy_pass http://$UPSTREAM;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-    location ^~ /static/uploads/general_files/ { return 404; }
-    location ^~ /uploads/general_files/ { return 404; }
-    location ~* \.(php|phtml|phar)\$ { return 404; }
-
-    location /static/ { alias $PROJECT_DIR/static/; }
-    location /uploads/ { alias $PROJECT_DIR/uploads/; }
-
-    location / {
-        proxy_pass http://$UPSTREAM;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-}
-EOF
+CONF_TEST_OK=0
+if $SUDO nginx -t 2>/tmp/nginx_test.$$; then
+  CONF_TEST_OK=1
+  echo "[NGINX] nginx -t: OK"
 else
-  echo "[NGINX] 인증서 없음 → HTTP 설정만 생성 (domain=$DOMAIN, upstream=$UPSTREAM)"
-  $SUDO tee "$CONFIG" >/dev/null <<EOF
+  echo "[NGINX] nginx -t: 실패 (기존 설정에 문제가 있을 수 있음)"
+  sed -n '1,5p' /tmp/nginx_test.$$ | sed 's/^/        /'
+fi
+rm -f /tmp/nginx_test.$$
+
+EXISTING="$($SUDO grep -rlE "server_name[^;]*\b${DOMAIN//./\\.}\b" \
+  /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | head -3 || true)"
+if [ -n "$EXISTING" ]; then
+  echo "[NGINX] 기존 설정 사용 중:"
+  echo "$EXISTING" | sed 's/^/        /'
+else
+  echo "[NGINX] '${DOMAIN}' server_name 설정을 찾지 못했습니다."
+fi
+
+echo "[NGINX] /admin/mailbox 접근 점검 (Host: $DOMAIN)"
+CODE="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Host: $DOMAIN" http://127.0.0.1/admin/mailbox || true)"
+echo "        -> HTTP $CODE (302/403 은 로그인·권한 때문이며 정상)"
+
+if [ "$WRITE" != "1" ] || [ "$NEW_ONLY" != "1" ]; then
+  echo "[NGINX] 설정 파일을 수정하지 않았습니다. (기본: 점검만)"
+  exit 0
+fi
+
+# ----- 이하: 명시적으로 요청한 경우에만, 그리고 기존 설정이 전혀 없을 때만 -----
+if [ -n "$EXISTING" ]; then
+  echo "[NGINX] 이미 설정이 있어 새로 만들지 않습니다. (기존 설정은 그대로 유지)"
+  exit 0
+fi
+
+CONFIG="/etc/nginx/sites-available/yp_project_mailbox.conf"
+ENABLED="/etc/nginx/sites-enabled/yp_project_mailbox.conf"
+if $SUDO test -e "$CONFIG" || $SUDO test -e "$ENABLED"; then
+  echo "[NGINX] $CONFIG 가 이미 존재합니다. 덮어쓰지 않고 종료합니다."
+  exit 0
+fi
+
+echo "[NGINX] 새 설정 생성 (기존 파일과 충돌 없음): $CONFIG"
+$SUDO tee "$CONFIG" >/dev/null <<EOF
 server {
     listen 80;
     server_name $DOMAIN $ALT_DOMAIN;
     client_max_body_size 55m;
-
-    location = /api/upload/file {
-        proxy_pass http://$UPSTREAM;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-    location ^~ /static/uploads/general_files/ { return 404; }
-    location ^~ /uploads/general_files/ { return 404; }
-    location ~* \.(php|phtml|phar)\$ { return 404; }
-
-    location /static/ { alias $PROJECT_DIR/static/; }
-    location /uploads/ { alias $PROJECT_DIR/uploads/; }
 
     location / {
         proxy_pass http://$UPSTREAM;
@@ -146,19 +101,14 @@ server {
     }
 }
 EOF
-fi
 
 $SUDO ln -sf "$CONFIG" "$ENABLED"
 if $SUDO nginx -t; then
   $SUDO systemctl reload nginx 2>/dev/null || $SUDO nginx -s reload
   echo "[NGINX] 적용 완료 (domain=$DOMAIN, upstream=$UPSTREAM)"
 else
-  echo "[NGINX] 설정 오류 → 기존 설정 복원"
-  if [ -n "$BACKUP" ]; then
-    $SUDO cp -a "$BACKUP" "$CONFIG"
-    $SUDO nginx -t || true
-  else
-    $SUDO rm -f "$CONFIG" "$ENABLED"
-  fi
+  echo "[NGINX] 설정 오류 → 생성한 파일만 제거"
+  $SUDO rm -f "$ENABLED" "$CONFIG"
+  $SUDO nginx -t || true
   exit 1
 fi

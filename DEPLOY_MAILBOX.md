@@ -34,39 +34,44 @@ bash deploy_mailbox.sh
 2. **메일함 DB 반영** (`scripts/ensure_mailbox_db.sh`)
    - `email_log`, `mail_seen`, `mail_archive` 테이블 생성
    - `mail_archive.kind` 컬럼 추가
-3. **nginx 자동 생성** (`scripts/setup_nginx.sh`)
-   - 이미 `unocum.kr` 설정이 있으면 **그대로 두고 건너뜀** (운영 설정 보호)
-   - 설정이 없을 때만 `/etc/nginx/sites-available/yp_project` 생성
-   - 기존 파일은 백업 → `nginx -t` → 실패 시 복원 → `systemctl reload nginx`
-4. **배포 후 자동 점검**
+3. **배포 후 자동 점검**
    - POP3 계정/수신함 연결 확인
    - `email_log`, `mail_seen`, `mail_archive` 및 `kind` 컬럼 확인
    - `/admin/mailbox`, `/api/admin/inbox`, `/api/admin/inbox/status` 응답 확인
 
+> **nginx 설정은 수정하지 않습니다.** 배포 스크립트는 `/etc/nginx`에 쓰지 않습니다.
+> 기존 리버스 프록시(`location /`)를 그대로 사용하므로 `/admin/mailbox`도 자동으로 서비스됩니다.
+
 ## 4. 옵션
 
 ```bash
-bash deploy_mailbox.sh --skip-nginx     # nginx 자동 생성 생략
+bash deploy_mailbox.sh --check-nginx    # nginx 읽기 전용 점검 추가 (수정 없음)
 bash deploy_mailbox.sh --no-build       # 프론트 빌드 생략
 bash deploy_mailbox.sh --force          # 변경 없어도 강제 배포
 ```
 
-### nginx 도메인/업스트림 변경
+### nginx 점검 (읽기 전용, 기본)
 
 ```bash
-MAIL_DOMAIN=unocum.kr \
-MAIL_ALT_DOMAIN=www.unocum.kr \
-MAIL_UPSTREAM=127.0.0.1:5000 \
 bash scripts/setup_nginx.sh
-
-# 기존 설정이 있어도 강제로 다시 만들기
-MAIL_NGINX_FORCE=1 bash scripts/setup_nginx.sh
 ```
 
-- 이미 `server_name unocum.kr` 설정이 있으면 **아무것도 바꾸지 않고 건너뜁니다**
-- 업스트림 미지정 시 `127.0.0.1:5000` / `8000` 중 응답하는 포트를 자동 선택
-- `/etc/letsencrypt/live/<도메인>/` 인증서가 있으면 HTTPS, 없으면 HTTP로 생성
-- nginx가 호스트에 없으면 자동 생성을 건너뜁니다 (기존 리버스 프록시 사용)
+- `nginx -t` 결과, 기존 설정 파일 목록, `/admin/mailbox` 응답 코드만 **출력**합니다.
+- 설정 파일을 생성·수정·삭제하지 않습니다.
+- 과거 nginx 자동 교체로 장애가 있었던 이력을 고려해 기본값을 점검 전용으로 제한했습니다.
+
+### nginx 설정을 정말 새로 만들어야 할 때 (선택)
+
+아래 **두 조건을 모두** 줬을 때만, 그리고 **기존 도메인 설정이 전혀 없을 때만** 새 파일을 만듭니다.
+
+```bash
+MAIL_NGINX_WRITE=1 MAIL_NGINX_NEW_ONLY=1 bash scripts/setup_nginx.sh
+```
+
+- 기존 파일은 **덮어쓰지 않습니다.** (`yp_project_mailbox.conf` 라는 새 파일명 사용)
+- 같은 도메인 설정이 이미 있으면 아무것도 하지 않습니다.
+- `nginx -t` 실패 시 생성한 파일만 제거합니다.
+- 기존 설정을 교체하는 기능은 **제공하지 않습니다.**
 
 ## 5. 확인
 
