@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import AuthorName from '../components/AuthorName'
 import LeafletMap from '../components/LeafletMap'
 import { formatKST } from '../utils/format';
+import { useAuth } from '../contexts/AuthContext'
+import { canManagePage } from '../lib/adminAccess'
 
 interface NearbyShare { id: number; title: string; town: string; village: string; image_path: string | null; ai_category: string; distance: number }
 interface LocalNews { source: string; title: string; url: string }
@@ -33,6 +35,7 @@ interface ShareDetailData {
 }
 
 export default function ShareDetail() {
+  const { user } = useAuth()
   const id = window.location.pathname.split('/').pop()
   const [r, setR] = useState<ShareDetailData | null>(null)
   const [myId, setMyId] = useState<number | null>(null)
@@ -101,8 +104,7 @@ export default function ShareDetail() {
   const extraImages = r.extra_images ? r.extra_images.split(',').filter(Boolean) : []
   const catColor: Record<string, string> = { '사건': 'danger', '풍경': 'success', '맛집': 'warning' }
   const isAuthor = myId === r.user_id
-  const isAdminEditTarget = (r.my_role === 'admin' || r.my_role === 'leader') && (!r.user_id || r.user_id === 0 || r.user_id === 1)
-  const canEdit = isAuthor || isAdminEditTarget
+  const canEdit = isAuthor || canManagePage(user, ['admin_share'])
   const isBlocked = r.status !== 'approved'
 
   if (isBlocked && !isAuthor) {

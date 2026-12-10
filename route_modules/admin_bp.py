@@ -44,6 +44,14 @@ def _has_managed_page(page_key):
             mp_str = u.managed_pages or '' if u else ''
     return page_key in mp_str.split(',')
 
+
+def _page_or_leader(page_key):
+    """leader 또는 해당 페이지 담당자만 허용.
+
+    admin은 담당자들의 통칭이므로 role=admin 만으로는 통과시키지 않는다.
+    """
+    return session.get('role') == 'leader' or _has_managed_page(page_key)
+
 def add_points(user_id, amount, change_type, description, related_id=None):
     user = User.query.get(user_id)
     if not user: return
@@ -58,7 +66,7 @@ def add_points(user_id, amount, change_type, description, related_id=None):
 
 @admin_bp.route('/api/admin/posts')
 def api_admin_posts():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')):
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')):
         return jsonify({'error': '권한 없음'}), 403
     posts = Post.query.order_by(Post.created_at.desc()).all()
     return jsonify([{
@@ -70,7 +78,7 @@ def api_admin_posts():
 
 @admin_bp.route('/api/admin/users')
 def api_admin_users():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_users')): return jsonify({'error': '권한 없음'}), 403
+    if not _page_or_leader('admin_users'): return jsonify({'error': '권한 없음'}), 403
     users = User.query.order_by(User.id.desc()).all()
     from models import DIDDocument, VerifiableCredential
 
@@ -95,7 +103,7 @@ def api_admin_users():
 
 @admin_bp.route('/api/admin/users/search')
 def api_admin_users_search():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_users')): return jsonify({'error': '권한 없음'}), 403
+    if not _page_or_leader('admin_users'): return jsonify({'error': '권한 없음'}), 403
     q = request.args.get('q', '').strip()
     if not q: return jsonify([])
     pattern = f'%{q}%'
@@ -123,7 +131,7 @@ def api_admin_user_by_email():
 
 @admin_bp.route('/api/admin/stores')
 def api_admin_stores():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_stores')): return jsonify({'error': '권한 없음'}), 403
+    if not _page_or_leader('admin_stores'): return jsonify({'error': '권한 없음'}), 403
     from models import StoreInfo
     stores = StoreInfo.query.order_by(StoreInfo.name).all()
     return jsonify([{
@@ -134,7 +142,7 @@ def api_admin_stores():
 
 @admin_bp.route('/api/admin/alerts')
 def api_admin_alerts():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_alerts')): return jsonify({'error': '권한 없음'}), 403
+    if not _page_or_leader('admin_alerts'): return jsonify({'error': '권한 없음'}), 403
     from models import VillageAlert
     alerts = VillageAlert.query.order_by(VillageAlert.created_at.desc()).all()
     return jsonify([{
@@ -149,7 +157,8 @@ def api_admin_alerts():
 def api_admin_share_reports():
     me = User.query.get(session.get('user_id')) if session.get('user_id') else None
     role = session.get('role') or (me.role if me else '')
-    is_mgr = role in ('admin', 'leader') or bool(me and 'admin_share' in (me.managed_pages or '').split(','))
+    pages = (me.managed_pages or '').split(',') if me else []
+    is_mgr = role == 'leader' or 'admin_share' in pages or 'share' in pages
     if not is_mgr: return jsonify({'error': '권한 없음'}), 403
     from models import ShareReport
     from sqlalchemy import case as sa_case
@@ -179,7 +188,7 @@ def api_admin_share_reports():
 
 @admin_bp.route('/api/admin/ai-knowledge')
 def api_admin_ai_knowledge():
-    if not _is_admin_or_leader(): return jsonify({'error': '권한 없음'}), 403
+    if not _page_or_leader('admin_ai_train'): return jsonify({'error': '권한 없음'}), 403
     knowledge = AiKnowledge.query.order_by(AiKnowledge.created_at.desc()).all()
     return jsonify([{
         'id': k.id, 'question': k.question, 'answer': k.answer,
@@ -188,7 +197,7 @@ def api_admin_ai_knowledge():
 
 @admin_bp.route('/api/admin/news')
 def api_admin_news():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_news')): return jsonify({'error': '권한 없음'}), 403
+    if not _page_or_leader('admin_news'): return jsonify({'error': '권한 없음'}), 403
     tab = request.args.get('tab', 'all')
     page = int(request.args.get('page', 1))
     per_page = 20
@@ -261,7 +270,7 @@ def api_admin_news():
 
 @admin_bp.route('/api/admin/pending-letters')
 def api_admin_pending_letters():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')): return jsonify({'error': '권한 없음'}), 403
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')): return jsonify({'error': '권한 없음'}), 403
     from models import Message
     pending = Message.query.filter_by(is_pending=True).order_by(Message.created_at.desc()).all()
     return jsonify([{
@@ -273,7 +282,7 @@ def api_admin_pending_letters():
 
 @admin_bp.route('/admin/postgresql')
 def admin_postgresql():
-    if not _is_admin_or_leader():
+    if session.get('role') != 'leader':
         return "권한 없음", 403
     from sqlalchemy import inspect, text
     insp = inspect(db.engine)
@@ -1035,7 +1044,7 @@ async function enablePush(){
 
 @admin_bp.route('/api/admin/post/<int:post_id>')
 def api_admin_post_detail(post_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')): return jsonify({'error': '권한 부족'}), 403
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')): return jsonify({'error': '권한 부족'}), 403
     post = Post.query.get_or_404(post_id)
     import json as _json
     logs = _json.loads(post.ai_debate_log) if post.ai_debate_log else []
@@ -1054,7 +1063,7 @@ def api_admin_post_detail(post_id):
 
 @admin_bp.route('/api/admin/post/<int:post_id>/scores', methods=['POST'])
 def api_admin_update_scores(post_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')): return jsonify({'error': '권한 부족'}), 403
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')): return jsonify({'error': '권한 부족'}), 403
     post = Post.query.get_or_404(post_id)
     data = request.get_json() or {}
     role = session.get('role')
@@ -1075,12 +1084,12 @@ def api_admin_update_scores(post_id):
 
 @admin_bp.route('/admin/post/<int:post_id>')
 def admin_post_view(post_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')): return "권한 부족", 403
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')): return "권한 부족", 403
     return _serve_spa()
 
 @admin_bp.route('/admin/update_scores/<int:post_id>', methods=['POST'])
 def update_scores(post_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')): return "권한 부족", 403
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')): return "권한 부족", 403
     post = Post.query.get_or_404(post_id)
     role = session.get('role')
     if role in ('admin', 'leader'):
@@ -1100,7 +1109,7 @@ def update_scores(post_id):
 
 @admin_bp.route('/admin/debate/<int:post_id>', methods=['POST'])
 def admin_debate(post_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_proposals') or _has_managed_page('all_proposals')): return jsonify({"status": "error", "msg": "권한 부족"}), 403
+    if not (_page_or_leader('admin_proposals') or _page_or_leader('all_proposals')): return jsonify({"status": "error", "msg": "권한 부족"}), 403
     post = Post.query.get_or_404(post_id)
     admin_opinion = request.form.get('admin_opinion')
     if not admin_opinion:
@@ -1209,7 +1218,7 @@ def _delete_user_files(uid):
 
 @admin_bp.route('/admin/users/delete/<int:user_id>', methods=['POST'])
 def admin_delete_user(user_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_users')):
+    if not _page_or_leader('admin_users'):
         return jsonify({"status":"error","msg":"권한 없음"}), 403
     user = User.query.get_or_404(user_id)
     if user.role == 'admin':
@@ -1282,7 +1291,7 @@ def admin_delete_user(user_id):
 
 @admin_bp.route('/admin/users/points/<int:user_id>', methods=['GET','POST'])
 def admin_user_points(user_id):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_users')):
+    if not _page_or_leader('admin_users'):
         return jsonify({"status":"error","msg":"최고책임자만 가능합니다"}), 403
     user = User.query.get_or_404(user_id)
     if request.method == 'POST':
@@ -1387,12 +1396,12 @@ def api_admin_page_managers():
 
 @admin_bp.route('/admin/users')
 def admin_users():
-    if not (_is_admin_or_leader() or _has_managed_page('admin_users')): return "권한 부족", 403
+    if not _page_or_leader('admin_users'): return "권한 부족", 403
     return _serve_spa()
 
 @admin_bp.route('/admin/users/verify/<int:user_id>/<string:action>')
 def verify_user(user_id, action):
-    if not (_is_admin_or_leader() or _has_managed_page('admin_users')): return "권한 부족", 403
+    if not _page_or_leader('admin_users'): return "권한 부족", 403
     user = User.query.get_or_404(user_id)
     
     if action == 'approve':
@@ -1420,7 +1429,7 @@ def verify_user(user_id, action):
 
 @admin_bp.route('/admin/ai-chat')
 def admin_ai_chat():
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return "권한 부족", 403
     return _serve_spa()
 
@@ -1432,7 +1441,7 @@ def admin_did_issue():
 
 @admin_bp.route('/admin/ai-chat/send', methods=['POST'])
 def admin_ai_chat_send():
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return jsonify({"error":"권한 부족"}), 403
     msg = request.json.get('message','').strip()
     if not msg:
@@ -1470,19 +1479,19 @@ def admin_ai_chat_send():
 
 @admin_bp.route('/admin/ai-feedback')
 def admin_ai_feedback():
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return "권한 부족", 403
     return _serve_spa()
 
 @admin_bp.route('/admin/ai-train')
 def admin_ai_train():
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return "최고책임자만 접근 가능", 403
     return _serve_spa()
 
 @admin_bp.route('/admin/ai-train/save', methods=['POST'])
 def admin_ai_train_save():
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return jsonify({"error":"권한 부족"}), 403
     data = request.get_json() or request.form
     q = data.get('question','').strip()
@@ -1496,7 +1505,7 @@ def admin_ai_train_save():
 
 @admin_bp.route('/api/admin/ai-train/update/<int:kid>', methods=['POST'])
 def admin_ai_train_update(kid):
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return jsonify({"error":"권한 부족"}), 403
     data = request.get_json() or request.form
     q = data.get('question','').strip()
@@ -1510,7 +1519,7 @@ def admin_ai_train_update(kid):
 
 @admin_bp.route('/admin/ai-train/delete/<int:kid>', methods=['POST'])
 def admin_ai_train_delete(kid):
-    if not _is_admin_or_leader():
+    if not _page_or_leader('admin_ai_train'):
         return jsonify({"error":"권한 부족"}), 403
     k = AiKnowledge.query.get_or_404(kid)
     db.session.delete(k)
@@ -1522,7 +1531,7 @@ def admin_ai_train_delete(kid):
 @admin_bp.route('/api/admin/ai-broadcasts', methods=['GET'])
 def admin_ai_broadcasts_list():
     uid = session.get('user_id')
-    if not uid or not _is_admin_or_leader():
+    if not uid or not _page_or_leader('admin_ai_train'):
         return jsonify({"error": "권한이 없습니다."}), 403
     from models import AiBroadcast
     bcs = AiBroadcast.query.order_by(AiBroadcast.created_at.desc()).all()
@@ -1535,7 +1544,7 @@ def admin_ai_broadcasts_list():
 @admin_bp.route('/api/admin/ai-broadcasts', methods=['POST'])
 def admin_ai_broadcasts_create():
     uid = session.get('user_id')
-    if not uid or not _is_admin_or_leader():
+    if not uid or not _page_or_leader('admin_ai_train'):
         return jsonify({"error": "권한이 없습니다."}), 403
     from models import User, AiBroadcast
     data = request.get_json() or {}
@@ -1554,7 +1563,7 @@ def admin_ai_broadcasts_create():
 def admin_ai_broadcasts_status(b_id):
     """상태 변경: draft → pending(승인요청) / pending → approved(최종승인, leader전용) / approved → published(발행) / any → rejected(반려)"""
     uid = session.get('user_id')
-    if not uid or not _is_admin_or_leader():
+    if not uid or not _page_or_leader('admin_ai_train'):
         return jsonify({"error": "권한이 없습니다."}), 403
     from models import AiBroadcast
     from datetime import datetime, timezone
@@ -1583,7 +1592,7 @@ def admin_ai_broadcasts_status(b_id):
 @admin_bp.route('/api/admin/ai-broadcasts/<int:b_id>', methods=['DELETE'])
 def admin_ai_broadcasts_delete(b_id):
     uid = session.get('user_id')
-    if not uid or not _is_admin_or_leader():
+    if not uid or not _page_or_leader('admin_ai_train'):
         return jsonify({"error": "권한이 없습니다."}), 403
     from models import AiBroadcast
     b = AiBroadcast.query.get_or_404(b_id)

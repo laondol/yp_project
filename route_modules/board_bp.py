@@ -4,7 +4,7 @@ from services.security import save_village_file
 from services.ai_service import call_ai_judge
 import base64, os
 from datetime import datetime, timezone
-from route_modules.common import author_email_for as _author_email, is_privileged_viewer, mask_name, mask_title, mask_post_item, is_ramp_post, masked_email, display_author
+from route_modules.common import author_email_for as _author_email, is_privileged_viewer, mask_name, mask_title, mask_post_item, is_ramp_post, masked_email, display_author, has_page_access
 
 board_bp = Blueprint('board', __name__)
 
@@ -128,7 +128,9 @@ def submit_post():
 def edit_post(post_id):
     if 'user_id' not in session: return "로그인 필요", 403
     post = Post.query.get_or_404(post_id)
-    if post.user_id != session['user_id'] and session.get('role') != 'admin':
+    can_manage = (has_page_access('admin_proposals') or has_page_access('all_proposals')
+                  or has_page_access('proposals'))
+    if post.user_id != session['user_id'] and not can_manage:
         return "권한 없음", 403
 
     if request.method == 'POST':

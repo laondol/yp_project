@@ -6,6 +6,7 @@ import ShareEdit from './ShareEdit'
 import AuthorName from '../components/AuthorName'
 import { useAuth } from '../contexts/AuthContext'
 import { canEditYard as canEditYardUser } from '../lib/yardPermission'
+import { canManagePage } from '../lib/adminAccess'
 import useNoCopy from '../lib/noCopy'
 
 interface YardExtraSchedule {
@@ -984,8 +985,7 @@ export default function YardPage() {
                         </div>
                         {(() => {
                           const isAuthor = myId != null && detailData.user_id === myId
-                          const isAdminEditTarget = (detailData.my_role === 'admin' || detailData.my_role === 'leader') && (!detailData.user_id || detailData.user_id === 0 || detailData.user_id === 1)
-                          const canEdit = isAuthor || isAdminEditTarget
+                          const canEdit = isAuthor || canManagePage(authUser, ['admin_share'])
                           return canEdit ? (
                             <div className="mt-3 d-flex gap-2">
                               <button className="btn btn-sm btn-outline-primary" onClick={() => setReviewEdit(true)}>✏️ 수정</button>

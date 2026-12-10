@@ -4,6 +4,7 @@ import Loading from '../components/common/Loading'
 import ErrorMessage from '../components/common/ErrorMessage'
 import EmptyState from '../components/common/EmptyState'
 import { formatKST } from '../utils/format';
+import { canManagePage } from '../lib/adminAccess'
 
 interface ShareReport {
   id: number
@@ -77,7 +78,7 @@ export default function LeaderShareReportsPage() {
 
   if (authLoading || loading) return <Loading />
   if (error) return <ErrorMessage message={error} onRetry={load} />
-  if (!user || (user.role !== 'admin' && user.role !== 'leader' && !(user.managed_pages || []).includes('admin_share'))) {
+  if (!canManagePage(user, ['admin_share'])) {
     return <ErrorMessage message="접근 권한이 없습니다." />
   }
 

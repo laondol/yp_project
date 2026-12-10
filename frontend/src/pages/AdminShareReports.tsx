@@ -4,6 +4,7 @@ import Loading from '../components/common/Loading'
 import ErrorMessage from '../components/common/ErrorMessage'
 import EmptyState from '../components/common/EmptyState'
 import { formatKST } from '../utils/format';
+import { canManagePage } from '../lib/adminAccess'
 
 interface ShareReport {
   id: number
@@ -53,7 +54,7 @@ const truncate = (text: string | null | undefined, max: number) => {
 
 function DetailModal({ r, onClose }: { r: ShareReport; onClose: () => void }) {
   const { user } = useAuth()
-  const isMgr = !!user && (user.role === 'admin' || user.role === 'leader' || (user.managed_pages || []).includes('admin_share'))
+  const isMgr = canManagePage(user, ['admin_share'])
   const allImages: string[] = []
   if (r.image_path) allImages.push(r.image_path)
   if (r.extra_images) {

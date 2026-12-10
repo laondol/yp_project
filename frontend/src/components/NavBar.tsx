@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { Link } from 'react-router-dom';
 import { openTongbotChat } from '../lib/popup'
 import { canEditYard } from '../lib/yardPermission'
+import { hasAdminPage } from '../lib/adminAccess'
 
 let _notifBeepCtx: AudioContext | null = null
 function notifBeep(freq: number, pattern: number[]) {
@@ -360,24 +361,7 @@ export default function NavBar() {
               </ul>
             </li>
             {(user?.role === 'leader' || user?.role === 'admin') && (() => {
-              const mp = user?.managed_pages || []
-              // 관리 메뉴 키 ↔ managed_pages 키 매핑
-              const pageToMenu: Record<string, string[]> = {
-                admin_proposals: ['admin_proposals', 'all_proposals', 'proposals'],
-                admin_news: ['admin_news', 'kr_news', 'world_news'],
-                admin_share: ['admin_share', 'share'],
-                admin_users: ['admin_users'],
-                admin_stores: ['admin_stores', 'stores'],
-                admin_alerts: ['admin_alerts'],
-                admin_construction: ['admin_construction', 'construction'],
-                yard: ['yard'],
-                admin_ai_train: ['admin_ai_train'],
-              }
-              const hasPage = (menuKey: string) => {
-                if (user?.role === 'leader') return true
-                const aliases = pageToMenu[menuKey] || [menuKey]
-                return aliases.some(k => mp.includes(k))
-              }
+              const hasPage = (menuKey: string) => hasAdminPage(user, menuKey)
               return (
               <li className="nav-item dropdown mx-1">
                 <a className="nav-link dropdown-toggle px-2" href="#" data-bs-toggle="dropdown">관리
@@ -402,8 +386,8 @@ export default function NavBar() {
                       {mailUnread > 0 && <span className="badge bg-danger ms-2">{mailUnread}</span>}
                     </a></li>
                   )}
-                  <li><a className="dropdown-item" href="/admin/ai-chat">🤖 관리자 AI</a></li>
-                  <li><a className="dropdown-item" href="/admin/ai-feedback">📋 AI 피드백</a></li>
+                  {hasPage('admin_ai_train') && <li><a className="dropdown-item" href="/admin/ai-chat">🤖 관리자 AI</a></li>}
+                  {hasPage('admin_ai_train') && <li><a className="dropdown-item" href="/admin/ai-feedback">📋 AI 피드백</a></li>}
                    {hasPage('admin_ai_train') && <li><a className="dropdown-item" href="/admin/ai-train">📚 양평AI 가르치기</a></li>}
                    {/* 페이지관리자: 책임자 전용 (호스트 제한 유지) */}
                    {user?.role === 'leader' && host !== 'unocum.kr' && (

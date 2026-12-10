@@ -11,7 +11,7 @@ from services.security import save_village_file
 from services.ai_service import background_process_share, moderate_image
 from services.geocode import haversine, gps_to_town_village, gps_to_address, get_nearby_reports, is_in_yangpyeong, YANGPYEONG_BOUNDS, YANGPYEONG_VILLAGES
 from route_modules.construction_bp import _resolve_canonical_store_name
-from route_modules.common import author_email_for as _author_email, view_email, display_author
+from route_modules.common import author_email_for as _author_email, view_email, display_author, has_page_access
 import requests as _requests
 
 share_bp = Blueprint('share', __name__)
@@ -142,13 +142,18 @@ def _notify_share_submitted(report):
 
 
 def _share_mgr():
-    """공유마당 운영자 판정: 관리자/책임자 자동, 그 외는 페이지목록의 '공유(관리)'(admin_share) 권한 보유자"""
+    """공유마당 운영자 판정.
+
+    - leader(책임자): 전체
+    - '공유(관리)'(admin_share) 담당자: 전체
+    - 그 외 admin(다른 페이지 담당자): 불가
+    """
     u = User.query.get(session.get('user_id')) if session.get('user_id') else None
     role = session.get('role') or (u.role if u else '')
-    if role in ('admin', 'leader'):
+    if role == 'leader':
         return True
     pages = (u.managed_pages or '').split(',') if u else []
-    return 'admin_share' in pages
+    return 'admin_share' in pages or 'share' in pages
 
 
 def _serve_react_share():
@@ -385,7 +390,7 @@ def admin_share_reports():
 
 @share_bp.route('/admin/ramp-applications')
 def admin_ramp_applications():
-    if session.get('role') not in ['admin', 'leader']:
+    if not has_page_access('ramp'):
         return "권한 없음", 403
     return _serve_react_share()
 
@@ -479,8 +484,7 @@ def share_report_edit(report_id):
     is_leader = (session.get('role') == 'leader')
     is_share_mgr = _share_mgr()
     is_author = report.user_id == session.get('user_id')
-    is_anonymous_share = not report.user_id or report.user_id == 0
-    if not (is_author or is_leader or (is_share_mgr and is_anonymous_share)):
+    if not (is_author or is_share_mgr or is_leader):
         return jsonify({"status": "error", "msg": "권한 없음"}), 403
     if request.method == 'POST':
         uid = session.get('user_id')

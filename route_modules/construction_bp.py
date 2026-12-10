@@ -7,7 +7,7 @@ from models import db, ConstructionNotice, StoreInfo, VillageAlert, HeritageStam
 from services.construction import sync_construction_notices, sync_traffic_incidents, sync_congestion_info, sync_building_permits
 from services.transit import haversine_km
 from config import Config
-from route_modules.common import view_email, display_author
+from route_modules.common import view_email, display_author, has_page_access
 
 construction_bp = Blueprint('construction', __name__)
 
@@ -1565,13 +1565,13 @@ def admin_alerts_delete(alert_id):
 
 @construction_bp.route('/admin/construction-notices')
 def admin_construction_notices():
-    if session.get('role') not in ('admin', 'leader'):
+    if not (has_page_access('admin_construction') or has_page_access('construction')):
         return "권한 없음", 403
     return _serve_spa()
 
 @construction_bp.route('/api/admin/construction-notices')
 def api_admin_construction_notices():
-    if session.get('role') not in ('admin', 'leader'):
+    if not (has_page_access('admin_construction') or has_page_access('construction')):
         return jsonify({"error": "forbidden"}), 403
     notices = ConstructionNotice.query.order_by(
         ConstructionNotice.start_date.is_(None),
@@ -1589,7 +1589,7 @@ def api_admin_construction_notices():
 
 @construction_bp.route('/api/admin/construction-notices/<int:notice_id>/toggle', methods=['POST'])
 def api_admin_construction_notices_toggle(notice_id):
-    if session.get('role') not in ('admin', 'leader'):
+    if not (has_page_access('admin_construction') or has_page_access('construction')):
         return jsonify({"error": "forbidden"}), 403
     n = ConstructionNotice.query.get_or_404(notice_id)
     n.is_active = not n.is_active

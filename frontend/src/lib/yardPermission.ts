@@ -1,9 +1,7 @@
 // 마당 내용 수정 권한
 // - 책임자(leader)
 // - 마당 담당(yard 페이지관리자)
-// - 순수 관리자(role=admin 이면서 다른 페이지 담당이 없는 계정)
-// 주의: 페이지관리자 권한을 하나라도 받으면 role이 admin으로 바뀌므로,
-//       role만으로 판단하면 마을지기·법률 등 다른 담당자까지 마당을 수정하게 된다.
+// admin은 담당자들의 통칭이므로, 담당하지 않은 페이지의 권한은 주지 않는다.
 type YardUser = {
   role?: string | null
   managed_pages?: string[] | string | null
@@ -18,8 +16,6 @@ export function yardPermissions(user: YardUser): string[] {
 
 export function canEditYard(user: YardUser): boolean {
   if (!user) return false
-  const pages = yardPermissions(user)
   if (user.role === 'leader') return true
-  if (pages.includes('yard')) return true
-  return user.role === 'admin' && pages.length === 0
+  return yardPermissions(user).includes('yard')
 }
