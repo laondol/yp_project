@@ -12,6 +12,7 @@
 """
 import argparse
 import os
+import re
 import smtplib
 import socket
 import ssl
@@ -128,7 +129,11 @@ def main():
 
         smtp_login_test(cfg)
 
-        if args.send:
+        if args.send and not re.match(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$', args.send):
+            print("== 테스트 메일 발송 ==")
+            print(f"  ⚠ 유효한 이메일 주소가 아닙니다: {args.send!r}")
+            print("    예시 문구가 아니라 실제 주소를 넣어 주세요. (예: --send laon.cafe@gmail.com)")
+        elif args.send:
             print("== 테스트 메일 발송 ==")
             ok = es.EmailService.send(
                 args.send,

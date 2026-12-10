@@ -1,6 +1,7 @@
 import smtplib
 import ssl
 import os
+import re
 import base64
 from email.mime.text import MIMEText
 from email.header import Header
@@ -10,6 +11,7 @@ from flask import current_app
 _OFFICIAL_NAME = '함께사는양평'
 
 _DEV_MODE = os.environ.get('DEV_MODE') == '1'
+_EMAIL_RE = re.compile(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$')
 
 
 def _log_email(to, subject, body, status, error=None):
@@ -47,6 +49,13 @@ class EmailService:
         smtp_pass = current_app.config.get('SMTP_PASSWORD')
         from_addr = current_app.config.get('MAIL_FROM', 'yp@unocum.kr')
 
+        to_addr = str(to or '').strip()
+        if not _EMAIL_RE.match(to_addr):
+            current_app.logger.warning(f"잘못된 수신 주소: {to_addr!r}")
+            print(f"[EMAIL] invalid recipient: {to_addr!r}")
+            _log_email(to_addr, subject, body, 'invalid_recipient')
+            return False
+
         if not smtp_user or not smtp_pass:
             current_app.logger.warning(f"SMTP 미설정: {subject} → {to}")
             print(f"[EMAIL] To: {to}, Subject: {subject}")
@@ -56,7 +65,7 @@ class EmailService:
         msg = MIMEText(body, 'plain', 'utf-8')
         msg['Subject'] = subject
         msg['From'] = formataddr((str(Header(_OFFICIAL_NAME, 'utf-8')), from_addr))
-        msg['To'] = to
+        msg['To'] = to_addr
 
         # 1) TLS 시도
         if smtp_port != 25:
@@ -81,7 +90,7 @@ class EmailService:
                     server.starttls(context=ctx)
                     server.ehlo()
                 server.login(smtp_user, smtp_pass)
-                server.sendmail(from_addr, [to], msg.as_string())
+                server.sendmail(from_addr, [to_addr], msg.as_string())
                 server.quit()
                 current_app.logger.info(f"Email sent (TLS): {subject} → {to}")
                 _log_email(to, subject, body, 'sent')
@@ -97,7 +106,7 @@ class EmailService:
             code, _ = server.docmd('AUTH', 'PLAIN ' + base64.b64encode(auth_str.encode()).decode())
             if code != 235:
                 raise Exception(f'AUTH failed: {code}')
-            server.sendmail(from_addr, [to], msg.as_string())
+            server.sendmail(from_addr, [to_addr], msg.as_string())
             server.quit()
             current_app.logger.info(f"Email sent (plain): {subject} → {to}")
             _log_email(to, subject, body, 'sent')
