@@ -31,7 +31,7 @@ export default function AdminSidebar() {
         <h6 className="fw-bold text-success mb-3 px-2">🛡️ 관리 메뉴</h6>
         {MENUS.filter(m => !(m as any).leaderOnly || isLeader).map(m => (
           <div key={m.path}
-            onClick={() => { if ((m as any).external) { window.location.href = m.path; return } navigate(m.path) }}
+            onClick={() => { if ((m as any).external) { window.open(m.path, '_blank', 'noopener'); return } navigate(m.path) }}
             style={{
               padding: '8px 12px', borderRadius: 10, cursor: 'pointer', fontSize: '0.9rem',
               background: location.pathname === m.path ? '#d4f4ec' : undefined,

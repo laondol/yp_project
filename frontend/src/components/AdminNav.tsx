@@ -33,7 +33,7 @@ export default function AdminNav() {
       {MENUS.filter(m => !(m as any).leaderOnly || isLeader).map(m => (
         <button
           key={m.path}
-          onClick={() => { if ((m as any).external) { window.location.href = m.path; return } navigate(m.path) }}
+          onClick={() => { if ((m as any).external) { window.open(m.path, '_blank', 'noopener'); return } navigate(m.path) }}
           className={`btn btn-sm ${location.pathname === m.path ? 'btn-success' : 'btn-outline-secondary'}`}
         >
           {m.icon} {m.label}

@@ -397,7 +397,7 @@ export default function NavBar() {
                     <li><a className="dropdown-item" href="/admin/usage">📊 사용분석</a></li>
                   )}
                   {(user?.role === 'admin' || user?.role === 'leader') && (
-                    <li><a className="dropdown-item" href="/admin/mailbox">📬 관리자 메일함
+                    <li><a className="dropdown-item" href="/admin/mailbox" target="_blank" rel="noopener noreferrer">📬 관리자 메일함
                       {mailUnread > 0 && <span className="badge bg-danger ms-2">{mailUnread}</span>}
                     </a></li>
                   )}
