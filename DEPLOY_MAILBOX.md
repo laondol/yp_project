@@ -38,6 +38,10 @@ bash deploy_mailbox.sh
    - 이미 `unocum.kr` 설정이 있으면 **그대로 두고 건너뜀** (운영 설정 보호)
    - 설정이 없을 때만 `/etc/nginx/sites-available/yp_project` 생성
    - 기존 파일은 백업 → `nginx -t` → 실패 시 복원 → `systemctl reload nginx`
+4. **배포 후 자동 점검**
+   - POP3 계정/수신함 연결 확인
+   - `email_log`, `mail_seen`, `mail_archive` 및 `kind` 컬럼 확인
+   - `/admin/mailbox`, `/api/admin/inbox`, `/api/admin/inbox/status` 응답 확인
 
 ## 4. 옵션
 
@@ -95,5 +99,14 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:5000/admin/mailbox
 ## 7. 주의
 
 - `.env`는 서버에만 있고 git에 포함되지 않습니다.
+- POP3 설정은 `SMTP_USERNAME`/`SMTP_PASSWORD`가 있으면 자동으로 사용합니다.
+  별도 계정이면 서버 `.env`에 아래를 추가하세요.
+  ```
+  POP3_HOST=webmail.unocum.kr
+  POP3_PORT=110
+  POP3_USER=admin@unocum.kr
+  POP3_PASSWORD=...
+  ```
+- 새 메일 알림(웹 푸시)은 관리자가 브라우저에서 **알림 켜기**를 눌러야 동작합니다.
 - `sim/`, 교통 시뮬레이션 코드는 이 배포에 포함되지 않습니다.
 - DB 데이터는 서버 운영 DB를 그대로 사용합니다.
