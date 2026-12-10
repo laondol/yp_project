@@ -45,33 +45,17 @@ bash deploy_mailbox.sh
 ## 4. 옵션
 
 ```bash
-bash deploy_mailbox.sh --check-nginx    # nginx 읽기 전용 점검 추가 (수정 없음)
 bash deploy_mailbox.sh --no-build       # 프론트 빌드 생략
-bash deploy_mailbox.sh --force          # 변경 없어도 강제 배포
+bash deploy_mailbox.sh --force          # 변경 없어도 강제 배포(프론트 빌드 포함)
 ```
 
-### nginx 점검 (읽기 전용, 기본)
+### nginx (수동 작업)
 
-```bash
-bash scripts/setup_nginx.sh
-```
+이 배포 스크립트는 `/etc/nginx`를 읽거나 쓰지 않습니다.
 
-- `nginx -t` 결과, 기존 설정 파일 목록, `/admin/mailbox` 응답 코드만 **출력**합니다.
-- 설정 파일을 생성·수정·삭제하지 않습니다.
-- 과거 nginx 자동 교체로 장애가 있었던 이력을 고려해 기본값을 점검 전용으로 제한했습니다.
-
-### nginx 설정을 정말 새로 만들어야 할 때 (선택)
-
-아래 **두 조건을 모두** 줬을 때만, 그리고 **기존 도메인 설정이 전혀 없을 때만** 새 파일을 만듭니다.
-
-```bash
-MAIL_NGINX_WRITE=1 MAIL_NGINX_NEW_ONLY=1 bash scripts/setup_nginx.sh
-```
-
-- 기존 파일은 **덮어쓰지 않습니다.** (`yp_project_mailbox.conf` 라는 새 파일명 사용)
-- 같은 도메인 설정이 이미 있으면 아무것도 하지 않습니다.
-- `nginx -t` 실패 시 생성한 파일만 제거합니다.
-- 기존 설정을 교체하는 기능은 **제공하지 않습니다.**
+- 현재 nginx 설정 확인, 수동 변경, 문법 검사, 롤백 절차: **`nginx/README.md`**
+- 예시 설정: `nginx/unocum.kr.conf.example` (자동 적용되지 않음)
+- 기존 설정이 `location /` 로 Flask를 프록시하고 있으면 `/admin/mailbox` 는 **nginx 수정 없이** 동작합니다.
 
 ## 5. 확인
 

@@ -2,50 +2,37 @@
 # ============================================================
 # 관리자 메일함 원클릭 배포 (서버에서 실행)
 #
-# 중요: 이 스크립트는 nginx 설정을 절대 수정하지 않습니다.
-#       (기본 동작에서 /etc/nginx 접근조차 하지 않음)
-#       읽기 전용 점검이 필요할 때만 --check-nginx 사용.
+# 이 스크립트는 nginx를 전혀 다루지 않습니다.
+# (/etc/nginx 읽기·쓰기 없음 — nginx는 서버에서 직접 관리)
 #
 # 사용법:
 #   bash deploy_mailbox.sh                 # 배포 + DB + 동작 점검
-#   bash deploy_mailbox.sh --check-nginx   # 위 작업 + nginx 읽기 전용 점검
-#   bash deploy_mailbox.sh --no-build
-#   bash deploy_mailbox.sh --force
+#   bash deploy_mailbox.sh --no-build      # 프론트 빌드 생략
+#   bash deploy_mailbox.sh --force        # 변경 없어도 강제 배포(프론트 빌드 포함)
 # ============================================================
 set -Eeuo pipefail
 cd "$(dirname "$0")"
 
-CHECK_NGINX=0
 ARGS=()
 for a in "$@"; do
   case "$a" in
-    --check-nginx) CHECK_NGINX=1 ;;
-    --skip-nginx) CHECK_NGINX=0 ;;   # 이전 옵션 호환 (nginx는 원래 건드리지 않음)
-    *) ARGS+=("$a") ;;
+    --no-build|--force|--dry-run|--skip-db) ARGS+=("$a") ;;
+    *) echo "알 수 없는 옵션: $a"; exit 1 ;;
   esac
 done
 
 echo "============================================================"
 echo " 관리자 메일함 배포   $(date '+%Y-%m-%d %H:%M:%S')"
-echo " nginx 설정은 수정하지 않습니다."
+echo " nginx는 다루지 않습니다. (서버에서 직접 관리)"
 echo "============================================================"
 
-TOTAL=3
-[ "$CHECK_NGINX" = "1" ] && TOTAL=4
-
-echo "[1/$TOTAL] 안전 배포 (git pull origin/dev · 프론트 빌드 · 재기동 · 롤백)"
+echo "[1/3] 안전 배포 (git pull origin/dev · 프론트 빌드 · 재기동 · 롤백)"
 bash deploy_server.sh ${ARGS[@]+"${ARGS[@]}"}
 
-echo "[2/$TOTAL] 메일함 DB 반영 (테이블/컬럼)"
+echo "[2/3] 메일함 DB 반영 (테이블/컬럼)"
 bash scripts/ensure_mailbox_db.sh
 
-if [ "$CHECK_NGINX" = "1" ]; then
-  echo "[3/$TOTAL] nginx 점검 (읽기 전용 · 설정 수정 없음)"
-  # 쓰기 환경변수를 명시적으로 제거해 점검 모드만 실행
-  MAIL_NGINX_WRITE=0 bash scripts/setup_nginx.sh || echo "  ⚠ nginx 점검 실패(설정은 변경되지 않음)"
-fi
-
-echo "[$TOTAL/$TOTAL] 메일함 동작 점검"
+echo "[3/3] 메일함 동작 점검"
 docker exec -i -w /yp_project yp_flask python - <<'PY' || echo "  ⚠ 점검 실패 — docker logs yp_flask 확인"
 from run import app
 from models import db, User
@@ -88,4 +75,4 @@ echo "   - 메일함:        https://unocum.kr/admin/mailbox"
 echo "   - 로그:          logs/deploy_*.log"
 echo ""
 echo "※ /admin/mailbox 가 302/403 이면 로그인/권한 때문이며 정상입니다."
-echo "※ nginx 설정은 변경하지 않았습니다. 기존 프록시 설정을 그대로 사용합니다."
+echo "※ nginx는 변경하지 않았습니다. 수동 절차는 nginx/README.md 참고."

@@ -1,0 +1,67 @@
+# ============================================================
+# 참고용 예시입니다. 자동으로 적용되지 않습니다.
+# 서버에서 직접 검토한 뒤 필요한 부분만 반영하세요.
+#
+# 적용 전 확인:
+#   sudo nginx -T | grep -nE "server_name|proxy_pass"
+#   readlink -f /etc/nginx/sites-enabled/yp_project
+#
+# 주의:
+#   - upstream 포트는 서버 실제 값으로 맞추세요 (5000 또는 8000).
+#   - 인증서 경로는 실제 발급 도메인과 일치해야 합니다.
+#   - 기존 설정을 덮어쓰지 말고 필요한 location 만 추가하는 편이 안전합니다.
+# ============================================================
+
+server {
+    listen 80;
+    server_name unocum.kr www.unocum.kr;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name unocum.kr www.unocum.kr;
+
+    ssl_certificate /etc/letsencrypt/live/unocum.kr/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/unocum.kr/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    client_max_body_size 55m;
+
+    # 업로드 첨부파일은 Flask /files/ 라우트로만 제공
+    location = /api/upload/file {
+        proxy_pass http://127.0.0.1:5000;   # 서버 실제 포트로 변경
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location ^~ /static/uploads/general_files/ {
+        return 404;
+    }
+    location ^~ /uploads/general_files/ {
+        return 404;
+    }
+
+    location ~* \.(php|phtml|phar)$ {
+        return 404;
+    }
+
+    location /static/ {
+        alias /home/ubuntu/yp_project/static/;
+    }
+
+    location /uploads/ {
+        alias /home/ubuntu/yp_project/uploads/;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;   # 서버 실제 포트로 변경
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
