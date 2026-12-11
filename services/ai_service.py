@@ -48,13 +48,14 @@ def mosaic_image_faces(image_path):
     cv2.imwrite(mosaic_path, img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
     return mosaic_path
 
-MOTIF_MODEL = "gemini-flash-lite-latest"
-MOTIF_VISION_MODEL = "gemini-flash-lite-latest"
+MOTIF_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b')
+MOTIF_VISION_MODEL = os.getenv('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')
 
 def _motif_client():
     from flask import current_app
-    key = current_app.config.get("MOTIF_API_KEY", "")
-    return OpenAI(api_key=key, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+    key = current_app.config.get("GROQ_API_KEY") or current_app.config.get("MOTIF_API_KEY", "")
+    base = current_app.config.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+    return OpenAI(api_key=key, base_url=base)
 
 def _strip_wrappers(text):
     if not text:
@@ -86,10 +87,11 @@ def _extract_json(text):
                     pass
     return None
 
-def _motif_json(system, user, model=MOTIF_MODEL, timeout=60, max_tokens=2000):
+def _motif_json(system, user, model=None, timeout=60, max_tokens=2000):
+    model = model or MOTIF_MODEL
     try:
         client = _motif_client()
-        resp = client.chat.completions.create(
+        kwargs = dict(
             model=model,
             messages=[
                 {"role": "system", "content": system},
@@ -97,15 +99,20 @@ def _motif_json(system, user, model=MOTIF_MODEL, timeout=60, max_tokens=2000):
             ],
             timeout=timeout,
             max_tokens=max_tokens,
-            response_format={"type": "json_object"}
         )
+        try:
+            resp = client.chat.completions.create(**kwargs, response_format={"type": "json_object"})
+        except Exception:
+            # Groq 모델이 response_format을 지원하지 않는 경우 1회 재시도
+            resp = client.chat.completions.create(**kwargs)
         data = _extract_json(resp.choices[0].message.content)
         return data if data is not None else {}
     except Exception as e:
         print(f"[MOTIF JSON] error: {e}")
         return {}
 
-def _motif_vision(system, user, b64_image, model=MOTIF_VISION_MODEL, timeout=30):
+def _motif_vision(system, user, b64_image, model=None, timeout=30, mime='image/png'):
+    model = model or MOTIF_VISION_MODEL
     try:
         client = _motif_client()
         resp = client.chat.completions.create(
@@ -114,7 +121,7 @@ def _motif_vision(system, user, b64_image, model=MOTIF_VISION_MODEL, timeout=30)
                 "role": "user",
                 "content": [
                     {"type": "text", "text": f"{system}\n{user}"},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_image}"}}
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_image}"}}
                 ]
             }],
             timeout=timeout
@@ -239,7 +246,9 @@ def moderate_image(image_path, app=None):
 ※ 조금이라도 의심되면 flagged=true.
 반드시 아래 JSON 형식으로만 응답하세요. 다른 말은 하지 마세요.
 {"flagged": true/false, "reason": "이유", "category": "person/privacy/violence/adult/illegal/spam/clean"}"""
-    data = _motif_vision(system, user, b64)
+    _ext = os.path.splitext(image_path)[1].lower()
+    _mime = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif'}.get(_ext, 'image/png')
+    data = _motif_vision(system, user, b64, mime=_mime)
     if not data:
         # 비전 모델 사용 불가 등 분석 실패 시 보류하지 않고 통과(clean) 처리
         return False, "", "clean"

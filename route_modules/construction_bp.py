@@ -2420,9 +2420,9 @@ def store_ai_profile(store_info_id):
     ai_profile = None
     if api_key:
         try:
-            r = _requests.post('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+            r = _requests.post(getattr(Config, 'MOTIF_BASE_URL', 'https://api.groq.com/openai/v1').rstrip('/') + '/chat/completions',
                 headers={'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json'},
-                json={'model': 'gemini-3.8-flash',
+                json={'model': getattr(Config, 'GROQ_MODEL', 'openai/gpt-oss-120b'),
                       'messages': [{'role': 'user', 'content': prompt}],
                       'temperature': 0.3}, timeout=45)
             raw = r.json()['choices'][0]['message']['content'].strip()

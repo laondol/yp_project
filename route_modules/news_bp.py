@@ -250,7 +250,7 @@ def _translate_worker(app):
             f'제목: {body}\n내용: {(content or "")[:1500]}'
         )
         r = _motif_text('당신은 전문 번역가입니다. 한국어로만 답합니다.',
-                        prompt, format_json=True, provider='gemini')
+                        prompt, format_json=True, provider='groq')
         return r if isinstance(r, dict) and r.get('title') else None
 
     with app.app_context():

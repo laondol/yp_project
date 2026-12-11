@@ -3,26 +3,12 @@ import os, re
 from datetime import datetime
 from openai import OpenAI
 
-MOTIF_MODEL = "gemini-flash-lite-latest"
-
-def _provider_conf(provider):
+def _provider_conf(provider='groq'):
     from flask import current_app
-    if provider == 'groq':
-        return (
-            current_app.config.get("GROQ_API_KEY", ""),
-            current_app.config.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-            current_app.config.get("GROQ_MODEL", "openai/gpt-oss-120b"),
-        )
-    if provider == 'openrouter':
-        return (
-            os.getenv('OPENROUTER_API_KEY', ''),
-            os.getenv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
-            os.getenv('OPENROUTER_MODEL', ''),
-        )
     return (
-        current_app.config.get("MOTIF_API_KEY", ""),
-        current_app.config.get("MOTIF_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
-        MOTIF_MODEL,
+        current_app.config.get("GROQ_API_KEY", ""),
+        current_app.config.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+        current_app.config.get("GROQ_MODEL", "openai/gpt-oss-120b"),
     )
 
 
@@ -63,9 +49,9 @@ def _motif_call(provider, system, user, format_json, timeout, max_tokens):
     return content
 
 
-def _motif_text(system, user, format_json=False, timeout=120, max_tokens=2000, provider='gemini'):
-    """LLM 호출: 지정 provider 실패 시 Gemini → Groq → OpenRouter 순 자동 대체"""
-    chain = [provider] + [p for p in ('gemini', 'groq', 'openrouter') if p != provider]
+def _motif_text(system, user, format_json=False, timeout=120, max_tokens=2000, provider='groq'):
+    """LLM 호출: Groq 전용 (Gemini/OpenRouter 사용 안 함)"""
+    chain = ['groq']
     empty = {} if format_json else None
     last_err = None
     for p in chain:
@@ -158,9 +144,9 @@ def ai_translate_and_format(title, content, source_lang="en"):
 }}
 원본 제목: {title}
 원본 내용: {content[:3000]}"""
-    result = _motif_text(system, prompt, format_json=True, provider='gemini')
+    result = _motif_text(system, prompt, format_json=True, provider='groq')
     if not (isinstance(result, dict) and result.get('title')):
-        result = _motif_text(system, prompt, format_json=True, provider='gemini')
+        result = _motif_text(system, prompt, format_json=True, provider='groq')
     if not result:
         print(f"[NewsService] 번역 실패: {title[:50]}")
     return result
@@ -219,9 +205,9 @@ def ai_triage_pending_news(batch_limit=60):
 {_json.dumps(articles, ensure_ascii=False)}
 
 출력 형식: {{"articles": [{{"id": 1, "score": 90, "reason": "사유"}}]}}"""
-        result = _motif_text(system, prompt, format_json=True, provider='gemini', max_tokens=4000)
+        result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
         if not (isinstance(result, dict) and result.get("articles")):
-            result = _motif_text(system, prompt, format_json=True, provider='gemini', max_tokens=4000)
+            result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
         if isinstance(result, list):
             return result
         items = result.get("articles") if isinstance(result, dict) else None
@@ -356,9 +342,9 @@ def ai_triage_world_news(batch_limit=100):
 {_json.dumps(articles, ensure_ascii=False)}
 
 출력 형식: {{"articles": [{{"id": 1, "score": 90, "reason": "사유"}}]}}"""
-        result = _motif_text(system, prompt, format_json=True, provider='gemini', max_tokens=4000)
+        result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
         if not (isinstance(result, dict) and result.get("articles")):
-            result = _motif_text(system, prompt, format_json=True, provider='gemini', max_tokens=4000)
+            result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
         if isinstance(result, list):
             return result
         items = result.get("articles") if isinstance(result, dict) else None
@@ -406,7 +392,7 @@ def ai_summarize_url(text):
   "is_useful": true/false
 }}
 내용: {text[:3000]}"""
-    return _motif_text(system, prompt, format_json=True, provider='gemini')
+    return _motif_text(system, prompt, format_json=True, provider='groq')
 
 def clean_cjk_text(title, summary='', content=''):
     """한자/일본어를 한국어로 변환. 불가피하면 괄호에 한국어 발음 추가."""
@@ -424,7 +410,7 @@ def clean_cjk_text(title, summary='', content=''):
 
 JSON 형식:
 {{"title": "수정된 제목", "summary": "수정된 요약", "content": "수정된 본문"}}"""
-    result = _motif_text(system, prompt, format_json=True, provider='gemini')
+    result = _motif_text(system, prompt, format_json=True, provider='groq')
     if not result:
         return title, summary, content
     return (

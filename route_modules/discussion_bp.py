@@ -672,10 +672,10 @@ def api_generate_summary(room_id):
         import requests as _req
         api_key = current_app.config.get('MOTIF_API_KEY', '')
         resp = _req.post(
-            'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+            current_app.config.get('MOTIF_BASE_URL', 'https://api.groq.com/openai/v1').rstrip('/') + '/chat/completions',
             headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
             json={
-                'model': 'gemini-flash-lite-latest',
+                'model': current_app.config.get('GROQ_MODEL', 'openai/gpt-oss-120b'),
                 'messages': [
                     {'role': 'system', 'content': '당신은 토론 내용을 객관적으로 요약하는 전문가입니다. 한국어로 작성하세요.'},
                     {'role': 'user', 'content': prompt},
