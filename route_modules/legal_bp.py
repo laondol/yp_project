@@ -511,7 +511,7 @@ def api_legal_issues_write():
         keyword = data.get('keyword', title)
         from services.ai_service import call_motif
         prompt = f"다음 주제에 대한 노동법률 정보를 한국어로 500자 내외로 작성해주세요: {keyword}"
-        content = call_motif(prompt) or '내용 생성 실패'
+        content = call_motif(prompt, feature='legal_ai') or '내용 생성 실패'
     post = LegalPost(title=title, content=content, email=session.get('email', ''),
                    author_name=session.get('email') or session.get('username', '이훈노무사'),
                    user_id=session.get('user_id'), password='', labor_approved=True)

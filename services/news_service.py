@@ -49,22 +49,12 @@ def _motif_call(provider, system, user, format_json, timeout, max_tokens):
     return content
 
 
-def _motif_text(system, user, format_json=False, timeout=120, max_tokens=2000, provider='groq'):
-    """LLM 호출: Groq 전용 (Gemini/OpenRouter 사용 안 함)"""
-    chain = ['groq']
-    empty = {} if format_json else None
-    last_err = None
-    for p in chain:
-        try:
-            result = _motif_call(p, system, user, format_json, timeout, max_tokens)
-            if result:
-                return result
-        except Exception as e:
-            last_err = e
-            print(f"[NewsService] {p} 오류: {str(e)[:120]}")
-    if last_err:
-        print(f"[NewsService] 모든 AI 실패: {str(last_err)[:120]}")
-    return empty
+def _motif_text(system, user, format_json=False, timeout=120, max_tokens=2000, provider='groq', feature='news_translate'):
+    """기능별 라우팅(Groq 전용). format_json=True면 JSON으로 파싱."""
+    from services.ai_service import ai_text, ai_json
+    if format_json:
+        return ai_json(feature, system, user, timeout=timeout, max_tokens=max_tokens)
+    return ai_text(feature, user, system=system, timeout=timeout, max_tokens=max_tokens)
 
 
 def ai_search_news(news_type='world', trending_context='', labor_only=False):
@@ -126,7 +116,7 @@ Yangpyeong residents should know about:
 Output in JSON array format:
 {{"news": [{{"title": "English search keyword for news lookup (e.g. 'EU AI regulation 2026', 'global food price crisis')", "summary": "한국어 3줄 요약 (Korean)", "reason": "양평군민 생활과 연결되는 이유를 한국어로 구체적으로 (Korean)", "category": "세계뉴스/환경뉴스/건강정보/복지정보/농업정보/관광소식 중 하나"}}]}}
 CRITICAL: NEVER make up fake news or fake URLs. title must be a real English search keyword. summary and reason in Korean."""
-    result = _motif_text(system, prompt, format_json=True)
+    result = _motif_text(system, prompt, format_json=True, feature='news_search')
     if not result:
         return []
     try:
@@ -144,9 +134,9 @@ def ai_translate_and_format(title, content, source_lang="en"):
 }}
 원본 제목: {title}
 원본 내용: {content[:3000]}"""
-    result = _motif_text(system, prompt, format_json=True, provider='groq')
+    result = _motif_text(system, prompt, format_json=True, feature='news_translate')
     if not (isinstance(result, dict) and result.get('title')):
-        result = _motif_text(system, prompt, format_json=True, provider='groq')
+        result = _motif_text(system, prompt, format_json=True, feature='news_translate')
     if not result:
         print(f"[NewsService] 번역 실패: {title[:50]}")
     return result
@@ -205,9 +195,9 @@ def ai_triage_pending_news(batch_limit=60):
 {_json.dumps(articles, ensure_ascii=False)}
 
 출력 형식: {{"articles": [{{"id": 1, "score": 90, "reason": "사유"}}]}}"""
-        result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
+        result = _motif_text(system, prompt, format_json=True, feature='news_triage', max_tokens=4000)
         if not (isinstance(result, dict) and result.get("articles")):
-            result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
+            result = _motif_text(system, prompt, format_json=True, feature='news_triage', max_tokens=4000)
         if isinstance(result, list):
             return result
         items = result.get("articles") if isinstance(result, dict) else None
@@ -342,9 +332,9 @@ def ai_triage_world_news(batch_limit=100):
 {_json.dumps(articles, ensure_ascii=False)}
 
 출력 형식: {{"articles": [{{"id": 1, "score": 90, "reason": "사유"}}]}}"""
-        result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
+        result = _motif_text(system, prompt, format_json=True, feature='news_triage', max_tokens=4000)
         if not (isinstance(result, dict) and result.get("articles")):
-            result = _motif_text(system, prompt, format_json=True, provider='groq', max_tokens=4000)
+            result = _motif_text(system, prompt, format_json=True, feature='news_triage', max_tokens=4000)
         if isinstance(result, list):
             return result
         items = result.get("articles") if isinstance(result, dict) else None
@@ -392,7 +382,7 @@ def ai_summarize_url(text):
   "is_useful": true/false
 }}
 내용: {text[:3000]}"""
-    return _motif_text(system, prompt, format_json=True, provider='groq')
+    return _motif_text(system, prompt, format_json=True, feature='news_summary')
 
 def clean_cjk_text(title, summary='', content=''):
     """한자/일본어를 한국어로 변환. 불가피하면 괄호에 한국어 발음 추가."""
@@ -410,7 +400,7 @@ def clean_cjk_text(title, summary='', content=''):
 
 JSON 형식:
 {{"title": "수정된 제목", "summary": "수정된 요약", "content": "수정된 본문"}}"""
-    result = _motif_text(system, prompt, format_json=True, provider='groq')
+    result = _motif_text(system, prompt, format_json=True, feature='news_clean')
     if not result:
         return title, summary, content
     return (

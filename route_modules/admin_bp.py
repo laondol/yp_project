@@ -528,7 +528,7 @@ def api_admin_inbox_translate():
     prompt = f"다음 텍스트를 {names[target]}로 자연스럽게 번역하세요.\n\n{text}"
     try:
         from services.ai_service import call_motif
-        out = call_motif(prompt, system=system, timeout=60)
+        out = call_motif(prompt, system=system, timeout=60, feature='mail_translate')
     except Exception as exc:  # noqa: BLE001
         return jsonify({'error': str(exc)[:200]}), 500
     if not out:

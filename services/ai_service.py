@@ -57,6 +57,95 @@ def _motif_client():
     base = current_app.config.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     return OpenAI(api_key=key, base_url=base)
 
+DEFAULT_ROUTE = ('openai/gpt-oss-120b', 2000)
+
+
+def _route(feature):
+    """기능별 (모델, max_tokens) 반환. .env의 AI_MODEL_<FEATURE>로 모델만 덮어쓸 수 있다."""
+    from flask import current_app
+    routes = current_app.config.get('AI_ROUTES') or {}
+    model, max_tokens = routes.get(feature, routes.get('general', DEFAULT_ROUTE))
+    env_model = os.getenv('AI_MODEL_' + feature.upper().replace('-', '_'))
+    if env_model:
+        model = env_model
+    return model, max_tokens
+
+
+def _log_usage(feature, model, usage):
+    try:
+        p = getattr(usage, 'prompt_tokens', 0) or 0
+        c = getattr(usage, 'completion_tokens', 0) or 0
+        t = getattr(usage, 'total_tokens', 0) or (p + c)
+        line = f"{datetime.now().isoformat(timespec='seconds')}\t{feature}\t{model}\t{p}\t{c}\t{t}\n"
+        logdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'logs')
+        os.makedirs(logdir, exist_ok=True)
+        with open(os.path.join(logdir, 'ai_usage.log'), 'a', encoding='utf-8') as f:
+            f.write(line)
+        print(f"[AI_USAGE] {feature} {model} in={p} out={c}")
+    except Exception:
+        pass
+
+
+def _chat(feature, messages, timeout=60, max_tokens=None, json_mode=False):
+    client = _motif_client()
+    model, default_max = _route(feature)
+    kwargs = dict(model=model, messages=messages, timeout=timeout,
+                  max_tokens=max_tokens or default_max)
+    if json_mode:
+        try:
+            resp = client.chat.completions.create(**kwargs, response_format={"type": "json_object"})
+        except Exception:
+            resp = client.chat.completions.create(**kwargs)
+    else:
+        resp = client.chat.completions.create(**kwargs)
+    _log_usage(feature, model, getattr(resp, 'usage', None))
+    return resp.choices[0].message.content or ''
+
+
+def ai_text(feature, prompt, system='', timeout=60, max_tokens=None):
+    messages = ([{"role": "system", "content": system}] if system else []) + [
+        {"role": "user", "content": prompt}]
+    try:
+        return _chat(feature, messages, timeout, max_tokens).strip()
+    except Exception as e:
+        print(f"[AI text:{feature}] error: {e}")
+        return None
+
+
+def ai_json(feature, system, user, timeout=60, max_tokens=None):
+    try:
+        out = _chat(feature, [{"role": "system", "content": system},
+                              {"role": "user", "content": user}],
+                    timeout, max_tokens, json_mode=True)
+        return _extract_json(out) or {}
+    except Exception as e:
+        print(f"[AI json:{feature}] error: {e}")
+        return {}
+
+
+def ai_vision(feature, system, user, b64_image, mime='image/png', timeout=30, max_tokens=None):
+    model, default_max = _route(feature)
+    try:
+        client = _motif_client()
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": f"{system}\n{user}"},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_image}"}}
+                ]
+            }],
+            timeout=timeout,
+            max_tokens=max_tokens or default_max,
+        )
+        _log_usage(feature, model, getattr(resp, 'usage', None))
+        return _extract_json(resp.choices[0].message.content) or {}
+    except Exception as e:
+        print(f"[AI vision:{feature}] error: {e}")
+        return {}
+
+
 def _strip_wrappers(text):
     if not text:
         return ""
@@ -87,66 +176,16 @@ def _extract_json(text):
                     pass
     return None
 
-def _motif_json(system, user, model=None, timeout=60, max_tokens=2000):
-    model = model or MOTIF_MODEL
-    try:
-        client = _motif_client()
-        kwargs = dict(
-            model=model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user}
-            ],
-            timeout=timeout,
-            max_tokens=max_tokens,
-        )
-        try:
-            resp = client.chat.completions.create(**kwargs, response_format={"type": "json_object"})
-        except Exception:
-            # Groq 모델이 response_format을 지원하지 않는 경우 1회 재시도
-            resp = client.chat.completions.create(**kwargs)
-        data = _extract_json(resp.choices[0].message.content)
-        return data if data is not None else {}
-    except Exception as e:
-        print(f"[MOTIF JSON] error: {e}")
-        return {}
+def _motif_json(system, user, model=None, timeout=60, max_tokens=2000, feature='general'):
+    return ai_json(feature, system, user, timeout=timeout, max_tokens=max_tokens)
 
-def _motif_vision(system, user, b64_image, model=None, timeout=30, mime='image/png'):
-    model = model or MOTIF_VISION_MODEL
-    try:
-        client = _motif_client()
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": f"{system}\n{user}"},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_image}"}}
-                ]
-            }],
-            timeout=timeout
-        )
-        data = _extract_json(resp.choices[0].message.content)
-        return data if data is not None else {}
-    except Exception as e:
-        print(f"[MOTIF VISION] error: {e}")
-        return {}
 
-def call_motif(prompt, system='', timeout=60):
-    try:
-        client = _motif_client()
-        messages = [{"role": "user", "content": prompt}]
-        if system:
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
-        resp = client.chat.completions.create(
-            model=MOTIF_MODEL,
-            messages=messages,
-            timeout=timeout
-        )
-        return (resp.choices[0].message.content or '').strip()
-    except Exception as e:
-        print(f"[MOTIF TEXT] error: {e}")
-        return None
+def _motif_vision(system, user, b64_image, model=None, timeout=30, mime='image/png', feature='moderate_image'):
+    return ai_vision(feature, system, user, b64_image, mime=mime, timeout=timeout)
+
+
+def call_motif(prompt, system='', timeout=60, feature='general', max_tokens=None):
+    return ai_text(feature, prompt, system=system, timeout=timeout, max_tokens=max_tokens)
 
 
 def _image_to_base64(image_path):
@@ -179,7 +218,7 @@ def call_ai_judge(title, content, is_comment=False):
     system = f"당신은 '함께사는양평' {role}입니다. 반드시 한국어로 JSON 형식으로만 대답하세요."
     context = _load_rag_context(title, content, timeout=3) if not is_comment else ""
     user = f'{{"score": 숫자(-50~50), "category": "8대사회권분야", "summary": "3줄요약", "reason": "이유", "improvement_tip": "제안 보완을 위해 주민에게 제시할 대안 1가지"}}\n분석대상: 제목: {title}\n본문: {content}{context}' if not is_comment else content
-    data = _motif_json(system, user)
+    data = _motif_json(system, user, feature='judge_comment' if is_comment else 'judge_post')
     data['score'] = max(-50, min(50, int(data.get('score', 0))))
     return data
 
@@ -201,7 +240,7 @@ def moderate_comment(text):
 def call_ai_debate(post, admin_opinion, suggested_score):
     system = "당신은 자치 지킴이 AI입니다. 정중한 답변과 최종 점수를 합의하여 JSON을 출력하세요."
     user = f"관리자: '{admin_opinion}' / 요청점수: {suggested_score}\nJSON: {{{{'ai_reply': '답변', 'final_ai_score': 점수}}}}"
-    data = _motif_json(system, user, timeout=120)
+    data = _motif_json(system, user, timeout=120, feature='admin_ai')
     data['final_ai_score'] = max(-50, min(50, int(data.get('final_ai_score', suggested_score))))
     return data
 
@@ -248,7 +287,7 @@ def moderate_image(image_path, app=None):
 {"flagged": true/false, "reason": "이유", "category": "person/privacy/violence/adult/illegal/spam/clean"}"""
     _ext = os.path.splitext(image_path)[1].lower()
     _mime = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif'}.get(_ext, 'image/png')
-    data = _motif_vision(system, user, b64, mime=_mime)
+    data = _motif_vision(system, user, b64, mime=_mime, feature='moderate_image')
     if not data:
         # 비전 모델 사용 불가 등 분석 실패 시 보류하지 않고 통과(clean) 처리
         return False, "", "clean"

@@ -44,6 +44,28 @@ class Config:
     GROQ_BASE_URL = os.getenv('GROQ_BASE_URL', 'https://api.groq.com/openai/v1')
     GROQ_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b')
     GROQ_VISION_MODEL = os.getenv('GROQ_VISION_MODEL', 'qwen/qwen3.8-27b')
+    # 기능별 AI 라우팅: (모델, max_tokens)
+    AI_ROUTES = {
+        'general': ('openai/gpt-oss-120b', 2000),
+        'judge_post': ('openai/gpt-oss-120b', 2000),
+        'judge_comment': ('openai/gpt-oss-20b', 800),
+        'moderate_image': ('qwen/qwen3.8-27b', 400),
+        'news_translate': ('openai/gpt-oss-20b', 4000),
+        'news_triage': ('openai/gpt-oss-20b', 800),
+        'news_search': ('openai/gpt-oss-20b', 1500),
+        'news_summary': ('openai/gpt-oss-20b', 1500),
+        'news_clean': ('openai/gpt-oss-20b', 1500),
+        'admin_ai': ('openai/gpt-oss-120b', 1024),
+        'legal_ai': ('openai/gpt-oss-120b', 800),
+        'village_ai': ('openai/gpt-oss-20b', 800),
+        'discussion_ai': ('openai/gpt-oss-20b', 2000),
+        'epub_ai': ('openai/gpt-oss-20b', 1000),
+        'share_menu': ('openai/gpt-oss-20b', 500),
+        'mail_translate': ('openai/gpt-oss-20b', 4000),
+        'construction_ai': ('openai/gpt-oss-20b', 800),
+        'bot_tip': ('openai/gpt-oss-20b', 150),
+        'bot_chat': ('openai/gpt-oss-120b', 1024),
+    }
     OPENWEATHER_API_KEY = os.getenv('OPENWEATHER_API_KEY', '')
 
     # 외부 FTP 저장소 (이중저장: 서버 primary + ipDisk backup)
