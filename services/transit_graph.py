@@ -619,16 +619,16 @@ def _hm(m):
 
 # ------------------------------------------------------------------ 공개 API
 def plan_options(from_lat, from_lng, to_lat, to_lng, arrival_min, limit=4,
-                 from_name='출발지', to_name='도착지', _retry=False):
+                 from_name='출발지', to_name='도착지', _retry=False, _graph=None):
     """양평 버스 시간표 기반 후보 경로 목록 (늦은 출발 순)."""
     ck = (round(float(from_lat), 3), round(float(from_lng), 3),
           round(float(to_lat), 3), round(float(to_lng), 3),
           int(arrival_min) // 5, int(limit), bool(_retry), from_name, to_name)
-    hit = _plan_mem.get(ck)
+    hit = _plan_mem.get(ck) if _graph is None else None
     if hit and hit[0] + _PLAN_TTL > time.time():
         return [dict(x) for x in hit[1]]
 
-    graph = build_graph()
+    graph = _graph if _graph is not None else build_graph()
     if not graph['routes']:
         return []
 
@@ -749,8 +749,10 @@ def plan_options(from_lat, from_lng, to_lat, to_lng, arrival_min, limit=4,
         uniq.append(p)
     results = uniq
 
-    # 실시간 도착(ETA): 탑승 정류소의 노선별 남은 시간
+    # 실시간 도착(ETA): 탑승 정류소의 노선별 남은 시간 (시나리오 그래프에서는 생략)
     try:
+        if _graph is not None:
+            raise RuntimeError('scenario graph: skip eta')
         from services import gbis_arrival as ga
         sid_map = graph.get('station_ids', {})
         for p in results:
@@ -792,17 +794,19 @@ def plan_options(from_lat, from_lng, to_lat, to_lng, arrival_min, limit=4,
 
     results.sort(key=lambda p: (p['total_min'], p['transfers'], p['walk_min']))
     out = results[:limit]
-    try:
-        _plan_mem[ck] = (time.time(), out)
-        if len(_plan_mem) > 500:
-            for k in list(_plan_mem)[:200]:
-                _plan_mem.pop(k, None)
-    except Exception:
-        pass
+    if _graph is None:
+        try:
+            _plan_mem[ck] = (time.time(), out)
+            if len(_plan_mem) > 500:
+                for k in list(_plan_mem)[:200]:
+                    _plan_mem.pop(k, None)
+        except Exception:
+            pass
     if not out and not _retry:
         # 희망 시각 내 도착편이 없으면 3시간 뒤 기준으로 가장 이른 편을 안내
         late = plan_options(from_lat, from_lng, to_lat, to_lng, int(arrival_min) + 180,
-                            limit=limit, from_name=from_name, to_name=to_name, _retry=True)
+                            limit=limit, from_name=from_name, to_name=to_name,
+                            _retry=True, _graph=_graph)
         for p in late:
             try:
                 hh, mm = p['arrival'].split(':')

@@ -183,6 +183,24 @@ def _detail_from(raw, summary):
     summary['body_text'] = text
     summary['body_html'] = html
     summary['attachments'] = attachments
+    # 피싱 판별용 헤더 메타 (표시/분류용, 원문 링크 클릭 없음)
+    try:
+        from email import policy as _policy
+        _msg = email.message_from_bytes(raw, policy=_policy.default)
+        def _hv(name):
+            try:
+                return str(_msg.get(name) or '').strip()
+            except Exception:
+                return ''
+        summary['reply_to'] = _hv('Reply-To')
+        summary['return_path'] = _hv('Return-Path')
+        summary['auth_results'] = _hv('Authentication-Results')
+        summary['received_spf'] = _hv('Received-SPF')
+    except Exception:
+        summary.setdefault('reply_to', '')
+        summary.setdefault('return_path', '')
+        summary.setdefault('auth_results', '')
+        summary.setdefault('received_spf', '')
     return summary
 
 

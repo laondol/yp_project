@@ -30,6 +30,7 @@ from route_modules.note_bp import note_bp
 from route_modules.yard_bp import yard_bp
 from route_modules.discussion_bp import discussion_bp
 from route_modules.sso_bp import sso_bp
+from sim.web_bp import sim_bp
 try:
     from route_modules.app_bp import app_bp
 except Exception as _app_bp_err:  # 선택 기능(모바일 앱 API) 미설치 시에도 서버는 기동
@@ -96,6 +97,7 @@ def create_app():
     app.register_blueprint(note_bp)
     app.register_blueprint(discussion_bp)
     app.register_blueprint(sso_bp)
+    app.register_blueprint(sim_bp)
     if app_bp is not None:
         app.register_blueprint(app_bp)
     
@@ -428,6 +430,18 @@ def create_app():
                     with db.engine.connect() as _conn:
                         _conn.execute(_sa_text(_sql))
                         _conn.commit()
+            if 'mail_seen' in _tbls:
+                _mcols = [c['name'] for c in _inspector.get_columns('mail_seen')]
+                for _col, _def in [
+                    ('ai_verdict', "VARCHAR(20) DEFAULT ''"),
+                    ('ai_score', 'INTEGER DEFAULT 0'),
+                    ('ai_reason', 'TEXT'),
+                    ('ai_checked_at', 'TIMESTAMP'),
+                ]:
+                    if _col not in _mcols:
+                        with db.engine.connect() as _conn:
+                            _conn.execute(_sa_text(f'ALTER TABLE mail_seen ADD COLUMN {_col} {_def}'))
+                            _conn.commit()
             print("[OK] 신규 컬럼 마이그레이션 완료")
         except Exception as e:
             print(f"[SKIP] 컬럼 마이그레이션: {e}")

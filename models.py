@@ -1284,6 +1284,10 @@ class MailSeen(db.Model):
     received_at = db.Column(db.String(100))
     priority = db.Column(db.Boolean, default=False)
     seen = db.Column(db.Boolean, default=False)
+    ai_verdict = db.Column(db.String(20), default='')  # phishing|suspicious|safe
+    ai_score = db.Column(db.Integer, default=0)
+    ai_reason = db.Column(db.Text)
+    ai_checked_at = db.Column(db.DateTime)
     notified_at = db.Column(db.DateTime)
     first_seen = db.Column(db.DateTime, default=datetime.now)
 

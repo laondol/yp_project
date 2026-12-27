@@ -62,9 +62,12 @@ class Config:
         'epub_ai': ('openai/gpt-oss-20b', 1000),
         'share_menu': ('openai/gpt-oss-20b', 500),
         'mail_translate': ('openai/gpt-oss-20b', 4000),
+        'mail_phishing': ('openai/gpt-oss-20b', 800),
         'construction_ai': ('openai/gpt-oss-20b', 800),
         'bot_tip': ('openai/gpt-oss-20b', 150),
         'bot_chat': ('openai/gpt-oss-120b', 1024),
+        'note_proofread': ('openai/gpt-oss-120b', 10000),
+        'note_polish': ('openai/gpt-oss-120b', 10000),
     }
     OPENWEATHER_API_KEY = os.getenv('OPENWEATHER_API_KEY', '')
 
