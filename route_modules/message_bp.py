@@ -156,6 +156,7 @@ def _msg_row_dict(m, uid, friend_ids):
         'receiver_name': _display_name(receiver, receiver.role if receiver else None),
         'is_read': m.is_read, 'is_public': m.is_public,
         'is_notice': m.is_notice,
+        'attachment': m.attachment or '',
         'direction': direction, 'reply_to_id': m.reply_to_id,
         'sender_is_friend': m.sender_id in friend_ids,
         'batch_key': m.batch_key, 'thread_key': m.thread_key,
@@ -226,6 +227,7 @@ def _sent_entry_dict(uid, rows):
         'is_notice': any(r.is_notice for r in rows),
         'sender_name': _display_name(User.query.get(uid)),
         'sender_username': (view_email(uid, User.query.get(uid).email) if User.query.get(uid) else None),
+        'attachment': latest.attachment or '',
         'sender_is_friend': True,
         'created_at': (max(r.created_at for r in rows) if any_read else latest.created_at).isoformat() if (latest.created_at) else None,
         'read_at': max((r.read_at for r in rows if r.read_at), default=None).isoformat() if any(r.read_at for r in rows) else None,
@@ -454,6 +456,7 @@ def api_message_detail(msg_id):
 
     return jsonify({
         'id': m.id, 'subject': m.subject, 'content': m.content,
+        'attachment': m.attachment or '',
         'sender_id': m.sender_id,
         'sender_name': _display_name(sender, m.sender_role, m.is_notice),
         'receiver_id': m.receiver_id,
@@ -532,6 +535,7 @@ def api_message_thread(msg_id):
         unread = sum(1 for x in b['rows'] if not x.is_read)
         entries.append({
             'id': r.id, 'subject': r.subject, 'content': r.content,
+            'attachment': r.attachment or '',
             'sender_id': r.sender_id,
             'sender_name': _display_name(sender_user, r.sender_role, r.is_notice),
             'sender_username': view_email(sender_user.id, sender_user.email) if sender_user else None,
@@ -1016,20 +1020,7 @@ def serve_general_file(filename):
     """업로드 파일은 항상 첨부 다운로드로만 제공한다."""
     if '..' in filename or filename.startswith('/') or filename.startswith('\\'):
         return jsonify({'error': 'invalid'}), 400
-    if current_app.config.get('FTP_ENABLED'):
-        remote_size = _ftp_size(filename)
-        if remote_size is not None:
-            resp = Response(
-                stream_with_context(_ftp_stream(filename)),
-                mimetype='application/octet-stream',
-            )
-            resp.headers['Content-Disposition'] = (
-                'attachment; filename="%s"' % _os.path.basename(filename)
-            )
-            if remote_size > 0:
-                resp.headers['Content-Length'] = str(remote_size)
-            return _attachment_headers(resp)
-
+    # 로컬 파일을 먼저 확인해 즉시 제공한다 (NAS/FTP 점검으로 인한 지연·장애 회피)
     candidates = []
     attachment_dir = current_app.config.get('ATTACHMENT_FOLDER')
     if attachment_dir:
@@ -1048,6 +1039,21 @@ def serve_general_file(filename):
                 download_name=_os.path.basename(filename),
                 mimetype='application/octet-stream',
             )
+            return _attachment_headers(resp)
+
+    # 로컬 사본이 없을 때만 NAS(FTP)에서 조회 (NAS-only 파일)
+    if current_app.config.get('FTP_ENABLED'):
+        remote_size = _ftp_size(filename)
+        if remote_size is not None:
+            resp = Response(
+                stream_with_context(_ftp_stream(filename)),
+                mimetype='application/octet-stream',
+            )
+            resp.headers['Content-Disposition'] = (
+                'attachment; filename="%s"' % _os.path.basename(filename)
+            )
+            if remote_size > 0:
+                resp.headers['Content-Length'] = str(remote_size)
             return _attachment_headers(resp)
     return jsonify({'error': 'not found'}), 404
 

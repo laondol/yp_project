@@ -14,6 +14,7 @@ interface PostItem {
 interface FeedItem {
   type: string; id: number; title?: string; content?: string; subject?: string; sender_name?: string
   description?: string; image_path?: string; status?: string; reply?: string | null
+  attachment?: string | null
   user_id?: number; created_at: string | null
 }
 interface DashboardData {
@@ -150,6 +151,15 @@ export default function VillagePage() {
                 <small className="text-muted">{item.created_at ? formatKST(item.created_at, { year: 'numeric', month: '2-digit', day: '2-digit' }) : ''}</small>
               </div>
               <div className="small mt-1" dangerouslySetInnerHTML={{ __html: item.content || '' }} />
+              {item.attachment && (
+                <div className="mt-2">
+                  <a href={item.attachment} download
+                    className="btn btn-sm btn-outline-success"
+                    style={{ fontSize: '0.8rem', padding: '3px 10px', textDecoration: 'none' }}>
+                    📎 첨부파일 다운로드
+                  </a>
+                </div>
+              )}
               <div className="small text-muted mt-1">발신: {item.sender_name}</div>
             </div>
           </div>

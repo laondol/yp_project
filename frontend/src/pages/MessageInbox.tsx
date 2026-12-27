@@ -10,6 +10,7 @@ import { useAuth } from '../contexts/AuthContext'
 
 interface MessageItem {
   id: number; subject: string; content: string
+  attachment?: string | null
   sender_id?: number; receiver_id?: number
   sender_name?: string; sender_username?: string | null; receiver_name?: string
   sender_role?: string; letter_type?: string
@@ -24,6 +25,7 @@ interface MessageItem {
 
 interface ThreadEntry {
   id: number; subject: string | null; content: string
+  attachment?: string | null
   sender_id: number; sender_name: string; sender_username?: string | null
   sender_role?: string; sender_is_admin?: boolean; sender_is_friend?: boolean
   is_read?: boolean; read_at?: string | null; created_at?: string | null
@@ -65,6 +67,12 @@ function letterHtml(content?: string): string {
   let html = content
   html = html.replace(/<img([^>]*)>/gi, '<img$1 style="max-width:100%;height:auto;border-radius:8px;margin:6px 0" />')
   return html
+}
+
+function attachmentLabel(url?: string | null): string {
+  const base = decodeURIComponent((url || '').split('/').pop() || '')
+  const ext = base.includes('.') ? base.split('.').pop()?.toUpperCase() : ''
+  return ext ? `📎 첨부파일 다운로드 (${ext})` : '📎 첨부파일 다운로드'
 }
 
 function isScheduleLetter(m?: { subject?: string } | null): boolean {
@@ -141,8 +149,10 @@ function ReplyComposer({ title, costLabel, onCancel, onSubmit }: {
 }) {
   const editorRef = useRef<ContentEditorHandle>(null)
   const [sending, setSending] = useState(false)
+  const [fileUploading, setFileUploading] = useState(false)
 
   const submit = async () => {
+    if (fileUploading) return
     const html = editorRef.current?.getContent()?.trim() || ''
     if (!html || html === '<br>' || html === '<div><br></div>') {
       alert('내용을 입력하세요.')
@@ -165,13 +175,14 @@ function ReplyComposer({ title, costLabel, onCancel, onSubmit }: {
       <ContentEditor
         ref={editorRef}
         uploadUrl="/api/message/upload-image"
+        onUploadingChange={setFileUploading}
         showLocation={false}
         placeholder="내용을 적어주세요. (사진은 Ctrl+V로 붙여넣기, 📁 파일 첨부, ✏️ 그리기 가능)"
       />
       <div className="d-flex justify-content-end gap-1 mt-2">
         <button className="btn btn-sm btn-outline-secondary" onClick={onCancel} disabled={sending}>취소</button>
-        <button className="btn btn-sm btn-success" onClick={submit} disabled={sending}>
-          {sending ? '전송 중…' : '보내기'}
+        <button className="btn btn-sm btn-success" onClick={submit} disabled={sending || fileUploading}>
+          {sending ? '전송 중…' : fileUploading ? '파일 업로드 중…' : '보내기'}
         </button>
       </div>
     </div>
@@ -272,6 +283,15 @@ function ThreadView({ data, myId, onRead, onRefresh, onReply }: {
                   </div>
                   <div className="letter-body small" style={{ overflowWrap: 'anywhere', lineHeight: 1.75 }}
                     dangerouslySetInnerHTML={{ __html: letterHtml(m.content) }} />
+                  {m.attachment && (
+                    <div className="mt-2">
+                      <a href={m.attachment} download
+                        className="btn btn-sm btn-outline-success"
+                        style={{ fontSize: '0.8rem', padding: '3px 10px', textDecoration: 'none' }}>
+                        {attachmentLabel(m.attachment)}
+                      </a>
+                    </div>
+                  )}
                   <div className="d-flex justify-content-between align-items-center mt-1">
                     <div className="d-flex gap-1 align-items-center flex-wrap">
                       {m.sender_id === myId && (m.unread_count ?? 0) > 0 && (
@@ -576,8 +596,15 @@ export default function MessageInbox() {
                       <span className="badge" style={{ background: '#198754', fontSize: '0.65rem' }}>미확인 {m.unread_count}</span>
                     )}
                   </div>
-                  <div className="d-flex align-items-center gap-2">
+                  <div className="d-flex align-items-center gap-2 flex-wrap">
                     <span className="small text-muted text-truncate flex-grow-1" style={{ fontSize: '0.85em' }}>{preview(m)}</span>
+                    {m.attachment && (
+                      <a href={m.attachment} download
+                        className="btn btn-sm btn-outline-success flex-shrink-0"
+                        style={{ fontSize: '0.7rem', padding: '1px 8px', textDecoration: 'none' }}>
+                        📎 첨부파일
+                      </a>
+                    )}
                     <button className="btn btn-sm btn-outline-secondary flex-shrink-0" style={{ fontSize: '0.7rem', padding: '1px 8px' }}
                       onClick={() => toggleThread(m.id)}>상세보기</button>
                     <button className="btn btn-sm btn-outline-primary flex-shrink-0" style={{ fontSize: '0.7rem', padding: '1px 8px' }}
@@ -626,8 +653,15 @@ export default function MessageInbox() {
                       style={{ display: isSent && m.is_read && !m.is_notice ? 'none' : undefined }}>🗑</button>
                   </div>
                 </div>
-                <div className="d-flex align-items-center gap-2 mt-1">
+                <div className="d-flex align-items-center gap-2 mt-1 flex-wrap">
                   <span className="small text-muted text-truncate flex-grow-1" style={{ fontSize: '0.85em' }}>{preview(m)}</span>
+                  {m.attachment && (
+                    <a href={m.attachment} download
+                      className="btn btn-sm btn-outline-success flex-shrink-0"
+                      style={{ fontSize: '0.7rem', padding: '1px 8px', textDecoration: 'none' }}>
+                      📎 첨부파일
+                    </a>
+                  )}
                   <button className="btn btn-sm btn-outline-secondary flex-shrink-0" style={{ fontSize: '0.7rem', padding: '1px 8px' }}
                     onClick={() => toggleThread(m.id)}>상세보기</button>
                   {(tab === 'received' || tab === 'notice') && (!isSent || (tab === 'notice' && !!m.is_notice && !m.is_read)) && (
@@ -666,8 +700,10 @@ function EditForm({ row, onCancel, onSave }: {
   const editorRef = useRef<ContentEditorHandle>(null)
   const [subject, setSubject] = useState(row.subject || '')
   const [saving, setSaving] = useState(false)
+  const [fileUploading, setFileUploading] = useState(false)
 
   const save = () => {
+    if (fileUploading) return
     const html = editorRef.current?.getContent()?.trim() || ''
     if (!html) {
       alert('내용을 입력하세요.')
@@ -693,11 +729,12 @@ function EditForm({ row, onCancel, onSave }: {
       )}
       <ContentEditor ref={editorRef} initialContent={row.content} showLocation={false}
         uploadUrl="/api/message/upload-image"
+        onUploadingChange={setFileUploading}
         placeholder="내용을 입력하세요" />
       <div className="d-flex justify-content-end gap-1 mt-2">
         <button className="btn btn-sm btn-outline-secondary" onClick={onCancel} disabled={saving}>취소</button>
-        <button className="btn btn-sm btn-primary" onClick={save} disabled={saving}>
-          {saving ? '저장 중…' : '저장'}
+        <button className="btn btn-sm btn-primary" onClick={save} disabled={saving || fileUploading}>
+          {saving ? '저장 중…' : fileUploading ? '파일 업로드 중…' : '저장'}
         </button>
       </div>
     </div>
