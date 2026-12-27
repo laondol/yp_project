@@ -129,30 +129,6 @@ if [ "$DRY" = "1" ]; then
   exit 0
 fi
 
-# ---------------- 3) 프론트 빌드 (서비스 무중단) ----------------
-echo "[3/9] 프론트엔드 빌드"
-if [ "$NO_BUILD" = "1" ]; then
-  echo "  --no-build: 생략"
-elif [ "$FRONT_CHANGED" = "0" ] && [ "$FORCE" = "0" ]; then
-  echo "  프론트 변경 없음 → 생략"
-else
-  if command -v npm >/dev/null 2>&1; then
-    if ! ( cd frontend && npm run build ); then
-      echo "❌ 프론트 빌드 실패 → 서비스는 그대로 (중단)"; exit 1
-    fi
-  else
-    echo "  서버에 npm 없음 → Docker(node:20-alpine)로 빌드"
-    if ! docker run --rm \
-      -v "$PROJECT_DIR/frontend:/app" \
-      -v yp_node_modules:/app/node_modules \
-      -w /app -e NODE_OPTIONS=--max-old-space-size=2048 \
-      node:20-alpine sh -c "npm ci --no-audit --no-fund && npm run build"; then
-      echo "❌ Docker 빌드 실패 → 서비스는 그대로 (중단)"; exit 1
-    fi
-  fi
-  echo "  빌드 성공"
-fi
-
 # ---------------- 4) 백업 ----------------
 echo "[4/9] 백업"
 if [ -d frontend/dist ]; then
@@ -169,10 +145,38 @@ if [ "$SKIP_DB" = "0" ] && docker ps --format '{{.Names}}' | grep -qx yp_postgre
   fi
 fi
 
-# ---------------- 5) 코드 반영 ----------------
+# ---------------- 5) 코드 반영 + 프론트 빌드 ----------------
 echo "[5/9] 코드 반영"
 git reset --hard "$REMOTE_HEAD"
 echo "  HEAD: $(git log --oneline -1)"
+
+# 반드시 최신 코드 반영 후 프론트를 빌드한다 (이전 커밋을 빌드해 배포하는 문제 방지)
+echo "[5-1/9] 프론트엔드 빌드"
+if [ "$NO_BUILD" = "1" ]; then
+  echo "  --no-build: 생략"
+elif [ "$FRONT_CHANGED" = "0" ] && [ "$FORCE" = "0" ]; then
+  echo "  프론트 변경 없음 → 생략"
+else
+  if command -v npm >/dev/null 2>&1; then
+    if ! ( cd frontend && npm run build ); then
+      echo "❌ 프론트 빌드 실패 → 이전 버전으로 롤백"
+      rollback
+      echo "배포 중단 (로그: $LOG)"; exit 1
+    fi
+  else
+    echo "  서버에 npm 없음 → Docker(node:20-alpine)로 빌드"
+    if ! docker run --rm \
+      -v "$PROJECT_DIR/frontend:/app" \
+      -v yp_node_modules:/app/node_modules \
+      -w /app -e NODE_OPTIONS=--max-old-space-size=2048 \
+      node:20-alpine sh -c "npm ci --no-audit --no-fund && npm run build"; then
+      echo "❌ Docker 빌드 실패 → 이전 버전으로 롤백"
+      rollback
+      echo "배포 중단 (로그: $LOG)"; exit 1
+    fi
+  fi
+  echo "  빌드 성공"
+fi
 
 if [ -d frontend/dist ]; then
   docker cp frontend/dist/. yp_flask:/yp_project/frontend/dist/ 2>/dev/null || true
