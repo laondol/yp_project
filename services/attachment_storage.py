@@ -8,7 +8,7 @@ import os
 import time
 
 from flask import current_app
-from services.nas_storage import file_size, upload_file
+from services.nas_storage import backend_available, file_size, upload_file
 
 _ACTIVE_SHARE_DIRS = (
     '/share_reports/draft/',
@@ -50,7 +50,7 @@ def archive_local_attachments(dry_run=False):
 
     Returns: dict(scanned, archived, skipped, errors, dry_run)
     """
-    if not current_app.config.get('FTP_ENABLED'):
+    if not backend_available():
         return {'scanned': 0, 'archived': 0, 'skipped': 0, 'errors': 0, 'dry_run': dry_run, 'disabled': True}
 
     size_threshold = int(current_app.config.get('NAS_ONLY_ATTACHMENT_MB', 10)) * 1024 * 1024

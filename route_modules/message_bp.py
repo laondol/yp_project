@@ -763,173 +763,7 @@ def api_message_send():
 
 import os as _os
 import uuid
-import io
-import time
-import ftplib
-from werkzeug.utils import secure_filename
 from services.security import validate_upload, secure_save
-
-# FTP 접근 불가 시 매 요청마다 30s 타임아웃을 기다리지 않도록 실패를 잠깐 캐싱
-_ftp_cache = {'ok': None, 'ts': 0.0, 'ttl': 60.0}
-
-
-def _ftp_config():
-    cfg = current_app.config
-    if not cfg.get('FTP_ENABLED'):
-        return None
-    return {
-        'host': cfg.get('FTP_HOST'),
-        'port': int(cfg.get('FTP_PORT', 21)),
-        'user': cfg.get('FTP_USER'),
-        'pass': cfg.get('FTP_PASS'),
-        'remote_dir': (cfg.get('FTP_REMOTE_DIR') or '/').strip(),
-        'use_tls': bool(cfg.get('FTP_USE_TLS', False)),
-    }
-
-
-def _ftp_connect(cfg):
-    now = time.time()
-    if _ftp_cache['ok'] is False and (now - _ftp_cache['ts']) < _ftp_cache['ttl']:
-        return None  # 최근 연결 실패 캐싱: 바로 로컬 폴백
-    try:
-        if cfg['use_tls']:
-            ftp = ftplib.FTP_TLS()
-        else:
-            ftp = ftplib.FTP()
-        ftp.connect(cfg['host'], cfg['port'], timeout=10)
-        ftp.login(cfg['user'], cfg['pass'])
-        if cfg['use_tls']:
-            ftp.prot_p()
-        ftp.set_pasv(True)
-        rdir = cfg['remote_dir']
-        if rdir and rdir not in ('/', ''):
-            parts = [p for p in rdir.split('/') if p]
-            try:
-                ftp.cwd(rdir)
-            except ftplib.error_perm:
-                ftp.cwd('/')
-                for p in parts:
-                    try:
-                        ftp.cwd(p)
-                    except ftplib.error_perm:
-                        ftp.mkd(p)
-                        ftp.cwd(p)
-        _ftp_cache['ok'] = True
-        _ftp_cache['ts'] = now
-        return ftp
-    except Exception as e:
-        current_app.logger.warning('FTP 연결 실패: %s', e)
-        _ftp_cache['ok'] = False
-        _ftp_cache['ts'] = now
-        return None
-
-
-def _ftp_store(filename, data):
-    """FTP에 파일 저장. 성공 True / 실패 False"""
-    cfg = _ftp_config()
-    if not cfg or not cfg['host']:
-        return False
-    ftp = _ftp_connect(cfg)
-    if not ftp:
-        return False
-    try:
-        data.seek(0)
-        ftp.storbinary('STOR ' + filename, data)
-        return True
-    except Exception as e:
-        current_app.logger.warning('FTP 업로드 실패: %s', e)
-        return False
-    finally:
-        try:
-            ftp.quit()
-        except Exception:
-            pass
-
-
-def _ftp_retrieve(filename):
-    """FTP에서 파일 바이트 반환. 실패/없음 시 None"""
-    cfg = _ftp_config()
-    if not cfg or not cfg['host']:
-        return None
-    ftp = _ftp_connect(cfg)
-    if not ftp:
-        return None
-    try:
-        buf = io.BytesIO()
-        ftp.retrbinary('RETR ' + filename, buf.write)
-        buf.seek(0)
-        return buf
-    except Exception as e:
-        current_app.logger.warning('FTP 다운로드 실패: %s', e)
-        return None
-    finally:
-        try:
-            ftp.quit()
-        except Exception:
-            pass
-
-
-def _ftp_size(filename):
-    """FTP 파일 존재/크기 확인. 없으면 None, 크기 조회 불가면 -1."""
-    cfg = _ftp_config()
-    if not cfg or not cfg['host']:
-        return None
-    ftp = _ftp_connect(cfg)
-    if not ftp:
-        return None
-    try:
-        try:
-            ftp.voidcmd('TYPE I')
-            size = ftp.size(filename)
-            if size is not None:
-                return int(size)
-        except Exception:
-            pass
-        try:
-            if _os.path.basename(filename) in ftp.nlst():
-                return -1
-        except Exception:
-            pass
-        return None
-    finally:
-        try:
-            ftp.quit()
-        except Exception:
-            pass
-
-
-def _ftp_stream(filename):
-    """FTP 파일을 청크로 스트리밍한다 (대용량 파일 메모리 적재 방지)."""
-    cfg = _ftp_config()
-    if not cfg or not cfg['host']:
-        return
-    ftp = _ftp_connect(cfg)
-    if not ftp:
-        return
-    conn = None
-    try:
-        ftp.voidcmd('TYPE I')
-        conn = ftp.transfercmd('RETR ' + filename)
-        while True:
-            chunk = conn.recv(64 * 1024)
-            if not chunk:
-                break
-            yield chunk
-        conn.close()
-        conn = None
-        ftp.voidresp()
-    except Exception as e:
-        current_app.logger.warning('FTP 스트리밍 실패: %s', e)
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        try:
-            ftp.quit()
-        except Exception:
-            pass
 
 @message_bp.route('/api/message/upload-image', methods=['POST'])
 def api_message_upload_image():
@@ -991,14 +825,13 @@ def api_upload_file():
         if size > max_bytes:
             _os.remove(save_path)
             return jsonify({'error': f'첨부파일은 {max_mb}MB까지 가능합니다.'}), 413
-        # FTP 저장소가 활성화되면 원격에도 업로드 (실패해도 로컬 복사본 유지)
+        # NAS 저장소(SFTP 우선)가 활성화되면 원격에도 업로드 (실패해도 로컬 복사본 유지)
         remote_ok = False
-        if current_app.config.get('FTP_ENABLED'):
-            try:
-                with open(save_path, 'rb') as f:
-                    remote_ok = _ftp_store(safe_name, f)
-            except Exception as e:
-                current_app.logger.warning('FTP 백업 업로드 실패(로컬 유지): %s', e)
+        try:
+            from services.nas_storage import store_upload
+            remote_ok = store_upload(save_path, '', move_if_large=False)
+        except Exception as e:
+            current_app.logger.warning('NAS 백업 업로드 실패(로컬 유지): %s', e)
         nas_only_mb = int(current_app.config.get('NAS_ONLY_ATTACHMENT_MB', 10))
         nas_only = remote_ok and size >= nas_only_mb * 1024 * 1024
         if nas_only:
@@ -1022,19 +855,18 @@ def serve_general_file(filename):
     """업로드 파일은 항상 첨부 다운로드로만 제공한다."""
     if '..' in filename or filename.startswith('/') or filename.startswith('\\'):
         return jsonify({'error': 'invalid'}), 400
-    if current_app.config.get('FTP_ENABLED'):
-        remote_size = _ftp_size(filename)
-        if remote_size is not None:
-            resp = Response(
-                stream_with_context(_ftp_stream(filename)),
-                mimetype='application/octet-stream',
-            )
-            resp.headers['Content-Disposition'] = (
-                'attachment; filename="%s"' % _os.path.basename(filename)
-            )
-            if remote_size > 0:
-                resp.headers['Content-Length'] = str(remote_size)
+    try:
+        from services.nas_storage import stream_response
+        resp = stream_response(
+            filename, '',
+            mimetype='application/octet-stream',
+            download_name=_os.path.basename(filename),
+            as_attachment=True,
+        )
+        if resp is not None:
             return _attachment_headers(resp)
+    except Exception as e:
+        current_app.logger.warning('[NAS] 일반 첨부 스트리밍 실패: %s', e)
 
     candidates = []
     attachment_dir = current_app.config.get('ATTACHMENT_FOLDER')

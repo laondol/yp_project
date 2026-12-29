@@ -18,3 +18,4 @@ pywebpush
 piexif
 PyJWT  # 모바일 앱 Bearer JWT (HS256) + FCM/APNs 토큰 서명
 httpx[http2]  # APNs HTTP/2 발송
+paramiko  # NAS SFTP(SSH 키) 첨부파일 보관

@@ -79,6 +79,15 @@ class Config:
     FTP_PASSIVE_MIN = int(os.getenv('FTP_PASSIVE_MIN', '50000'))
     FTP_PASSIVE_MAX = int(os.getenv('FTP_PASSIVE_MAX', '50100'))
 
+    # NAS SFTP 저장소 (SSH 키 인증 — SFTP 호스트/키가 있으면 FTP보다 우선 사용)
+    SFTP_HOST = os.getenv('SFTP_HOST', '')
+    SFTP_PORT = int(os.getenv('SFTP_PORT', '22'))
+    SFTP_USER = os.getenv('SFTP_USER', '')
+    SFTP_KEY_PATH = os.getenv('SFTP_KEY_PATH', '')
+    SFTP_KEY_PASSPHRASE = os.getenv('SFTP_KEY_PASSPHRASE', '')
+    SFTP_REMOTE_DIR = os.getenv('SFTP_REMOTE_DIR', os.getenv('FTP_REMOTE_DIR', '/HDD1/unocum'))
+    SFTP_KNOWN_HOSTS = os.getenv('SFTP_KNOWN_HOSTS', '')
+
     # RAG 독립 서비스
     RAG_URL = os.getenv('RAG_URL', 'http://localhost:8001')
     RAG_API_KEY = os.getenv('RAG_API_KEY', '')
