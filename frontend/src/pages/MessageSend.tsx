@@ -11,6 +11,7 @@ interface UserOption {
 
 interface ThreadItem {
   id: number; subject: string; content: string
+  attachment?: string | null
   sender_id?: number
   sender_name?: string; sender_is_admin?: boolean
   sender_role?: string; created_at?: string
@@ -52,6 +53,7 @@ export default function MessageSend() {
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [subject, setSubject] = useState('')
   const [sending, setSending] = useState(false)
+  const [fileUploading, setFileUploading] = useState(false)
   const [result, setResult] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -122,6 +124,7 @@ export default function MessageSend() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (fileUploading) return
     const content = editorRef.current?.getContent()?.trim() || ''
     if (selectedIds.length === 0 && !externalEmail) return
     if (!content) return
@@ -192,6 +195,13 @@ export default function MessageSend() {
                           <span className="small text-muted text-truncate flex-grow-1" style={{ fontSize: '0.85em' }}>
                             {item.content?.replace(/<[^>]*>/g, '').slice(0, 80) || '(내용 없음)'}
                           </span>
+                          {item.attachment && (
+                            <a href={item.attachment} download
+                              className="btn btn-sm btn-outline-success flex-shrink-0"
+                              style={{ fontSize: '0.7rem', padding: '1px 8px', textDecoration: 'none' }}>
+                              📎 첨부파일
+                            </a>
+                          )}
                           <button className="btn btn-sm btn-outline-secondary flex-shrink-0" style={{ fontSize: '0.7rem', padding: '1px 8px' }}
                             onClick={() => setDetailMsg(item)}>상세보기</button>
                         </div>
@@ -249,13 +259,14 @@ export default function MessageSend() {
           </div>
           <div className="mb-3">
             <label className="form-label small fw-bold">내용</label>
-            <ContentEditor ref={editorRef} uploadUrl="/api/message/upload-image" placeholder="편지 내용을 적어주세요. (사진은 Ctrl+V로 붙여넣기, 📁 버튼으로 파일 첨부 가능)" />
+            <ContentEditor ref={editorRef} uploadUrl="/api/message/upload-image" onUploadingChange={setFileUploading} placeholder="편지 내용을 적어주세요. (사진은 Ctrl+V로 붙여넣기, 📁 버튼으로 파일 첨부 가능)" />
           </div>
           <div className="text-muted small mb-3">벗 1명당 10닢이 차감됩니다. 외부 이메일은 무료입니다.</div>
           <button type="submit" className="btn btn-success w-100 fw-bold py-2"
-            disabled={sending || (selectedIds.length === 0 && !externalEmail)}>
-            {sending ? '전송 중...' : `보내기 (${selectedIds.length > 0 ? selectedIds.length * 10 : 0}P${externalEmail && useExternalEmail ? ' + 이메일' : ''})`}
+            disabled={sending || fileUploading || (selectedIds.length === 0 && !externalEmail)}>
+            {sending ? '전송 중...' : fileUploading ? '📎 파일 업로드 중...' : `보내기 (${selectedIds.length > 0 ? selectedIds.length * 10 : 0}P${externalEmail && useExternalEmail ? ' + 이메일' : ''})`}
           </button>
+          {fileUploading && <div className="text-muted small mt-1">첨부파일 업로드가 끝난 뒤 전송할 수 있습니다.</div>}
         </form>
         {result && <div className={`mt-3 small ${result.includes('✅') || result.includes('전송') ? 'text-success' : 'text-danger'}`}>{result}</div>}
       </div>
@@ -275,6 +286,15 @@ export default function MessageSend() {
                 </div>
                 <div className="p-3 bg-light rounded letter-body" style={{ overflowWrap: 'anywhere', lineHeight: 1.8, fontSize: '0.92em' }}
                   dangerouslySetInnerHTML={{ __html: renderContent(detailMsg.content) }} />
+                {detailMsg.attachment && (
+                  <div className="mt-2">
+                    <a href={detailMsg.attachment} download
+                      className="btn btn-sm btn-outline-success"
+                      style={{ fontSize: '0.8rem', padding: '3px 10px', textDecoration: 'none' }}>
+                      📎 첨부파일 다운로드
+                    </a>
+                  </div>
+                )}
               </div>
               <div className="modal-footer py-2">
                 {isScheduleLetter(detailMsg) && (

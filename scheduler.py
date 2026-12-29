@@ -84,14 +84,43 @@ def _check_admin_mail(app):
 
     kw = [k.strip() for k in (app.config.get('MAIL_ADMIN_KEYWORDS') or '').split(',') if k.strip()]
     priority_any = False
+    new_rows = []
     for r in new:
         pr = mb.classify_priority(r.get('from_addr'), r.get('subject'), kw)
         priority_any = priority_any or pr
-        db.session.add(MailSeen(
+        row = MailSeen(
             uid=r['uid'], from_addr=r.get('from_addr'),
             subject=r.get('subject'), received_at=r.get('date'),
-            priority=pr, seen=False, notified_at=datetime.now()))
+            priority=pr, seen=False, notified_at=datetime.now())
+        db.session.add(row)
+        new_rows.append((row, r))
     db.session.commit()
+
+    # 새 메일 AI 피싱 판별 (가볍게 표시·숨김용, 자동 삭제 없음)
+    ai_results = {}
+    if app.config.get('MAIL_AI_FILTER_ENABLED', True):
+        try:
+            from services.mail_phishing import analyze_detail, result_reason
+        except Exception as _e:  # noqa: BLE001
+            print(f'[MAIL-AI] import 오류: {_e}')
+            analyze_detail = None
+        if analyze_detail:
+            for row, _r in new_rows[:20]:
+                try:
+                    d = mb.fetch_by_uid(row.uid)
+                    if not d:
+                        continue
+                    res = analyze_detail(d)
+                    row.ai_verdict = res.get('verdict') or ''
+                    row.ai_score = int(res.get('score') or 0)
+                    row.ai_reason = result_reason(res)
+                    row.ai_checked_at = datetime.now()
+                    ai_results[row.uid] = res
+                except Exception as e:  # noqa: BLE001
+                    db.session.rollback()
+                    print(f'[MAIL-AI] {row.uid}: {e}')
+                    continue
+                db.session.commit()
 
     self_addr = (app.config.get('POP3_USER') or app.config.get('SMTP_USERNAME') or '').lower()
     notify = []
@@ -115,9 +144,14 @@ def _check_admin_mail(app):
         print(f'[MAIL] new {len(notify)} but no push subscriptions')
         return
 
-    first = notify[0]
-    title = '[중요] 새 관리자 메일' if priority_any else '새 관리자 메일'
-    body = f"{first.get('from')}: {first.get('subject')}"
+    phish = [r for r in notify if (ai_results.get(r.get('uid')) or {}).get('verdict') == 'phishing']
+    first = phish[0] if phish else notify[0]
+    if phish:
+        title = '🚨 피싱 의심 새 관리자 메일'
+        body = f"[피싱 의심] {first.get('from')}: {first.get('subject')}"
+    else:
+        title = '[중요] 새 관리자 메일' if priority_any else '새 관리자 메일'
+        body = f"{first.get('from')}: {first.get('subject')}"
     if len(notify) > 1:
         body += f" 외 {len(notify) - 1}통"
     url = '/admin/mailbox?uid=' + quote(first.get('uid') or '')

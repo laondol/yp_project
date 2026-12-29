@@ -1,5 +1,5 @@
 from flask import Blueprint, render_template, request, redirect, url_for, jsonify, session, current_app, send_file
-from models import db, Post, Comment, User, Message, PointHistory, ShareReport, NewsArticle, PostVote
+from models import db, Post, Comment, User, Message, PointHistory, ShareReport, NewsArticle, PostVote, YardPost
 from services.security import save_village_file
 from services.ai_service import call_ai_judge
 import base64, os
@@ -333,7 +333,7 @@ def api_board_post(post_id):
 @board_bp.route('/api/board/search')
 def api_board_search():
     q = request.args.get('q', '').strip()
-    results = {'posts': [], 'shares': [], 'news': []}
+    results = {'posts': [], 'shares': [], 'news': [], 'yard': []}
     if q:
         ramp_hits = Post.query.filter(db.or_(Post.title.ilike(f'%{q}%'), Post.content.ilike(f'%{q}%'))).order_by(Post.created_at.desc()).limit(20).all()
         results['posts'] = []
@@ -343,7 +343,8 @@ def api_board_search():
                 item = mask_post_item(item, author_uid=p.user_id, page_key='ramp')
             results['posts'].append(item)
         results['shares'] = [{'id': s.id, 'title': s.title, 'description': (s.description or '')[:100], 'author_name': display_author(s.user_id, s.author_name), 'created_at': s.created_at.isoformat() if s.created_at else None} for s in ShareReport.query.filter(db.or_(ShareReport.title.ilike(f'%{q}%'), ShareReport.description.ilike(f'%{q}%'))).order_by(ShareReport.created_at.desc()).limit(20).all()]
-        results['news'] = [{'id': n.id, 'title': n.title, 'summary': (n.summary or '')[:100], 'created_at': n.created_at.isoformat() if n.created_at else None} for n in NewsArticle.query.filter(db.or_(NewsArticle.title.ilike(f'%{q}%'), NewsArticle.summary.ilike(f'%{q}%')), db.or_(NewsArticle.world_admin_approved == True, NewsArticle.kr_yp_admin_approved == True)).order_by(NewsArticle.created_at.desc()).limit(20).all()]
+        results['news'] = [{'id': n.id, 'title': n.title, 'summary': (n.summary or '')[:100], 'created_at': n.created_at.isoformat() if n.created_at else None} for n in NewsArticle.query.filter(db.or_(NewsArticle.title.ilike(f'%{q}%'), NewsArticle.summary.ilike(f'%{q}%'), NewsArticle.content.ilike(f'%{q}%')), db.or_(NewsArticle.is_selected == True, NewsArticle.world_admin_approved == True, NewsArticle.kr_yp_admin_approved == True)).order_by(NewsArticle.created_at.desc()).limit(20).all()]
+        results['yard'] = [{'id': y.id, 'title': y.title, 'content': (y.content or '')[:100], 'author_name': y.author_name or '', 'created_at': y.created_at.isoformat() if y.created_at else None} for y in YardPost.query.filter(YardPost.is_active == True, YardPost.is_approved == True, db.or_(YardPost.title.ilike(f'%{q}%'), YardPost.content.ilike(f'%{q}%'))).order_by(YardPost.created_at.desc()).limit(20).all()]
         return jsonify(results)
     return jsonify(results)
 

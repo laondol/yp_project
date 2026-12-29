@@ -886,6 +886,68 @@ def _html_list_root(url):
     return root
 
 
+def _collect_gg_news():
+    """경기도뉴스포털(gg.go.kr/gnews.gg.go.kr) 자체 RSS에서 보도자료·경기뉴스광장을 직접 수집.
+    Google News 경유 시 원문 링크 확인 실패로 숨김 처리되던 문제를 해결한다."""
+    from models import db, NewsArticle
+
+    feeds = [
+        ('https://gnews.gg.go.kr/rss/gnewsRssBodo.do', '보도자료'),
+        ('https://gnews.gg.go.kr/rss/gnewsZoneRss.do', '경기뉴스광장'),
+    ]
+    total_new = 0
+    now = datetime.now()
+    for feed_url, feed_label in feeds:
+        try:
+            res = requests.get(feed_url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+            if res.status_code != 200:
+                print(f"[KR_YP_GG] {feed_label}: RSS 오류 {res.status_code}")
+                continue
+            root = ET.fromstring(res.content)
+            items = [it for it in root.findall('.//item') if _within_days(_item_pub(it), 2)]
+            saved = 0
+            for item in items[:10]:
+                title = _clean_text(item.findtext('title', '') or '')
+                link = (item.findtext('link', '') or '').strip()
+                desc = _clean_text(
+                    item.findtext('contents', '')
+                    or item.findtext('description', '')
+                    or item.findtext('deion', '')
+                    or ''
+                )
+                if len(title) < 5 or not link:
+                    continue
+                if _is_junk_title(title) or _news_url_blocked(link) or _is_video_url(link):
+                    continue
+                if NewsArticle.query.filter_by(source_url=link).first():
+                    continue
+                if NewsArticle.query.filter(NewsArticle.title == title).first():
+                    continue
+                article = NewsArticle(
+                    source_name='경기도뉴스포털',
+                    published_at=_pub_naive(_item_pub(item)),
+                    title=title,
+                    summary=desc[:200],
+                    content=f"<p>{desc[:1000]}</p>" if desc else '',
+                    source_url=link,
+                    category=_kr_category(title, desc),
+                    is_selected=True,
+                    is_ai_generated=True,
+                    kr_yp_ai_approved=True,
+                    kr_yp_admin_approved=True,
+                    ai_reason=f"자동수집(경기도뉴스포털 {feed_label} RSS) ({now.strftime('%m/%d')})",
+                )
+                db.session.add(article)
+                total_new += 1
+                saved += 1
+            db.session.commit()
+            print(f"[KR_YP_GG] {feed_label}: {len(items)}건 수신, 신규 {saved}건 저장")
+        except Exception as e:
+            db.session.rollback()
+            print(f"[KR_YP_GG] {feed_label} 수집 오류: {e}")
+    return total_new
+
+
 def collect_kr_yp_local_rss():
     """양평 지역 언론·옥천신문·공식 기관 사이트를 Google News RSS로 수집 (API 키 불필요, 항상 실행)"""
     from models import db, NewsArticle
@@ -895,7 +957,11 @@ def collect_kr_yp_local_rss():
     seen_titles = set()
     now = datetime.now()
 
+    # 경기도뉴스포털은 gg.go.kr 자체 RSS로 직접 수집 (Google News 링크 숨김 문제 방지)
+    total_new += _collect_gg_news()
+
     _sources = list(get_sources('local')) + list(get_sources('official'))
+    _sources = [x for x in _sources if (x.get('domain') or '').strip().lower() not in ('gg.go.kr', 'gnews.gg.go.kr')]
     _have = {(x.get('domain') or '').strip().lower() for x in _sources}
     for _f in BUILTIN_LOCAL_FEEDS:
         if _f['domain'] not in _have:

@@ -14,6 +14,99 @@ from services import mailbox_pop3
 _MAIL_SEND_TIMES = defaultdict(list)
 _MAIL_TRANSLATE_TIMES = defaultdict(list)
 _TRANSLATE_CACHE = {}
+_REPLY_TRANSLATE_CACHE = {}
+
+# 관리자 메일함에서 지원하는 번역 대상 언어
+_MAIL_LANG_NAMES = {
+    'ko': '한국어', 'en': 'English', 'ja': '日本語', 'zh': '중국어(간체)',
+    'de': 'Deutsch', 'fr': 'Français', 'es': 'Español', 'pt': 'Português',
+    'it': 'Italiano', 'ru': 'Русский', 'vi': 'Tiếng Việt', 'th': 'ไทย',
+    'id': 'Bahasa Indonesia', 'ar': 'العربية', 'tr': 'Türkçe',
+    'hi': 'हिन्दी', 'mn': 'Монгол хэл', 'nl': 'Nederlands',
+    'sv': 'Svenska', 'pl': 'Polski', 'uk': 'Українська',
+}
+
+# 국가 최상위 도메인(ccTLD) → 기본 언어
+_TLD_LANG = {
+    'kr': 'ko', 'jp': 'ja', 'cn': 'zh', 'tw': 'zh', 'hk': 'zh', 'mo': 'zh',
+    'de': 'de', 'at': 'de', 'ch': 'de', 'fr': 'fr', 'be': 'fr', 'lu': 'fr',
+    'es': 'es', 'mx': 'es', 'ar': 'es', 'cl': 'es', 'co': 'es', 'pe': 'es',
+    'pt': 'pt', 'br': 'pt', 'it': 'it', 'sm': 'it', 'ru': 'ru', 'by': 'ru',
+    'kz': 'ru', 'kg': 'ru', 'ua': 'uk', 'vi': 'vi', 'th': 'th', 'id': 'id',
+    'tr': 'tr', 'sa': 'ar', 'ae': 'ar', 'eg': 'ar', 'qa': 'ar', 'kw': 'ar',
+    'bh': 'ar', 'om': 'ar', 'jo': 'ar', 'lb': 'ar', 'iq': 'ar', 'sy': 'ar',
+    'ye': 'ar', 'ly': 'ar', 'tn': 'ar', 'dz': 'ar', 'ma': 'ar', 'in': 'hi',
+    'mn': 'mn', 'nl': 'nl', 'se': 'sv', 'pl': 'pl', 'gb': 'en', 'uk': 'en',
+    'au': 'en', 'nz': 'en', 'ie': 'en', 'us': 'en', 'ca': 'en', 'ph': 'en',
+    'sg': 'en',
+}
+
+
+def _guess_reply_lang(from_addr, text=''):
+    """받은 메일 주소의 국가 도메인과 본문 문자/단어로 답장 대상 언어를 추정"""
+    addr = str(from_addr or '').strip().lower()
+    domain = addr.rsplit('@', 1)[-1] if '@' in addr else ''
+    tld = domain.rsplit('.', 1)[-1] if '.' in domain else ''
+    if tld in _TLD_LANG and _TLD_LANG[tld]:
+        return _TLD_LANG[tld]
+    t = str(text or '')
+    if re.search(r'[\uac00-\ud7af\u1100-\u11ff]', t):
+        return 'ko'
+    if re.search(r'[\u3040-\u30ff]', t):
+        return 'ja'
+    if re.search(r'[\u4e00-\u9fff]', t):
+        return 'zh'
+    if re.search(r'[\u0400-\u04ff]', t):
+        return 'ru'
+    if re.search(r'[\u0600-\u06ff]', t):
+        return 'ar'
+    if re.search(r'[\u0e00-\u0e7f]', t):
+        return 'th'
+    if re.search(r'[\u0900-\u097f]', t):
+        return 'hi'
+    if re.search(r'[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]', t, re.I):
+        return 'vi'
+    # 라틴 문자권: 흔한 인사·단어로 대략 판별 (불확실하면 English)
+    low = t.lower()
+    scores = {
+        'fr': len(re.findall(r'\b(bonjour|merci|vous|nous|suis|pour|avec|cordialement|madame|monsieur)\b', low)),
+        'de': len(re.findall(r'\b(hallo|danke|ich|wir|bitte|und|nicht|grüße|freundlichen|sehr)\b', low)),
+        'es': len(re.findall(r'\b(hola|gracias|usted|nosotros|por favor|saludos|estimado|queremos)\b', low)),
+        'pt': len(re.findall(r'\b(ol[aá]|obrigad[oa]|voc[eê]|n[aã]o|por favor|atenciosamente|prezado)\b', low)),
+        'it': len(re.findall(r'\b(ciao|grazie|buongiorno|sono|per favore|cordiali|gentile)\b', low)),
+        'nl': len(re.findall(r'\b(hallo|bedankt|ik|wij|alstublieft|vriendelijke|groeten)\b', low)),
+    }
+    best = max(scores, key=scores.get)
+    return best if scores[best] >= 2 else 'en'
+
+
+def _translate_reply_fields(target, subject, body):
+    """답장 제목·본문을 대상 언어로 번역. 반환 ((번역제목, 번역본문), cached)"""
+    now = time.time()
+    digest = hashlib.md5(((subject or '') + '\n\0' + (body or '')).encode('utf-8')).hexdigest()
+    key = ('reply', target, digest)
+    cached = _REPLY_TRANSLATE_CACHE.get(key)
+    if cached and now - cached[0] < 600:
+        return cached[1], True
+    from services.ai_service import ai_json
+    lang = _MAIL_LANG_NAMES.get(target, target)
+    system = (
+        "당신은 전문 번역가입니다. 한국어 이메일 답장의 제목과 본문을 지정한 대상 언어로 "
+        "자연스럽고 정확하게 번역하세요. 원문의 의미와 말투를 유지하고, 링크·이메일 주소·숫자·"
+        "고유명사·줄바꿈은 그대로 유지하세요. 원문에 없는 내용을 추가하거나 설명하지 마세요. "
+        '결과는 반드시 JSON {"subject":"번역된 제목","body":"번역된 본문"} 형식으로만 답하세요.'
+    )
+    user = f"대상 언어: {lang}\n\n제목:\n{subject or ''}\n\n본문:\n{body or ''}"
+    result = ai_json('mail_translate', system, user, timeout=90, max_tokens=8000,
+                     reasoning_effort='low')
+    ts = str(result.get('subject') or '').strip() if isinstance(result, dict) else ''
+    tb = str(result.get('body') or '').strip() if isinstance(result, dict) else ''
+    if not tb:
+        raise RuntimeError('번역 결과가 없습니다. (AI 키/한도 확인)')
+    if len(_REPLY_TRANSLATE_CACHE) > 100:
+        _REPLY_TRANSLATE_CACHE.clear()
+    _REPLY_TRANSLATE_CACHE[key] = (now, (ts, tb))
+    return (ts, tb), False
 
 def _serve_spa():
     import os
@@ -373,6 +466,9 @@ def api_admin_inbox():
         r['priority'] = bool(m.priority) if m else mailbox_pop3.classify_priority(
             r.get('from_addr'), r.get('subject'), kw)
         r['seen'] = bool(m.seen) if m else False
+        r['ai_verdict'] = (m.ai_verdict or '') if m else ''
+        r['ai_score'] = int(m.ai_score or 0) if m else 0
+        r['ai_reason'] = (m.ai_reason or '') if m else ''
     return jsonify(rows)
 
 
@@ -389,6 +485,7 @@ def api_admin_inbox_detail():
         return jsonify({'error': str(exc)[:200]}), 500
     if not d:
         return jsonify({'error': '메일을 찾을 수 없습니다.'}), 404
+    d['suggested_lang'] = _guess_reply_lang(d.get('from_addr'), d.get('body_text'))
     kw = _mail_keywords()
     priority = mailbox_pop3.classify_priority(d.get('from_addr'), d.get('subject'), kw)
     row = MailSeen.query.filter_by(uid=uid).first()
@@ -402,7 +499,79 @@ def api_admin_inbox_detail():
         db.session.add(row)
     db.session.commit()
     d['priority'] = bool(row.priority)
+    d['ai_verdict'] = row.ai_verdict or ''
+    d['ai_score'] = int(row.ai_score or 0)
+    d['ai_reason'] = row.ai_reason or ''
     return jsonify(d)
+
+
+@admin_bp.route('/api/admin/inbox/ai-scan', methods=['POST'])
+def api_admin_inbox_ai_scan():
+    """수신함의 아직 판별되지 않은 메일을 AI+규칙으로 가볍게 점검 (자동 삭제 없음)"""
+    if not _is_admin_or_leader():
+        return jsonify({'error': '권한 없음'}), 403
+    from datetime import datetime as _dt
+    data = request.get_json(silent=True) or {}
+    force = bool(data.get('force'))
+    try:
+        rows = mailbox_pop3.list_inbox(50)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': str(exc)[:200]}), 500
+    try:
+        from services.mail_phishing import analyze_detail, result_reason
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({'error': f'AI 피싱 분석 모듈 오류: {str(exc)[:160]}'}), 500
+    kw = _mail_keywords()
+    scanned = phishing = suspicious = safe = 0
+    results = []
+    for r in rows:
+        if scanned >= 20:
+            break
+        uid = r.get('uid') or ''
+        if not uid:
+            continue
+        row = MailSeen.query.filter_by(uid=uid).first()
+        if row and row.ai_verdict and not force:
+            continue
+        if not row:
+            row = MailSeen(
+                uid=uid, from_addr=r.get('from_addr'), subject=r.get('subject'),
+                received_at=r.get('date'),
+                priority=mailbox_pop3.classify_priority(r.get('from_addr'), r.get('subject'), kw),
+                seen=True,
+            )
+            db.session.add(row)
+        try:
+            d = mailbox_pop3.fetch_by_uid(uid)
+            if not d:
+                continue
+            res = analyze_detail(d)
+            row.ai_verdict = res.get('verdict') or ''
+            row.ai_score = int(res.get('score') or 0)
+            row.ai_reason = result_reason(res)
+            row.ai_checked_at = _dt.now()
+            db.session.commit()
+            scanned += 1
+            v = row.ai_verdict
+            if v == 'phishing':
+                phishing += 1
+            elif v == 'suspicious':
+                suspicious += 1
+            else:
+                safe += 1
+            results.append({
+                'uid': uid, 'subject': d.get('subject') or '',
+                'from_addr': d.get('from_addr') or '',
+                'verdict': v, 'score': int(row.ai_score or 0),
+                'reason': (row.ai_reason or '')[:300],
+            })
+        except Exception as exc:  # noqa: BLE001
+            db.session.rollback()
+            print(f'[MAIL-AI-SCAN] {uid}: {exc}')
+    return jsonify({
+        'ok': True, 'scanned': scanned, 'phishing': phishing,
+        'suspicious': suspicious, 'safe': safe, 'results': results,
+    })
 
 
 @admin_bp.route('/api/admin/inbox/delete', methods=['POST'])
@@ -444,12 +613,51 @@ def api_admin_inbox_send():
     if len(times) >= 30:
         return jsonify({'error': '발송 한도(시간당 30통)를 초과했습니다.'}), 429
     data = request.get_json(silent=True) or {}
-    to = data.get('to', '')
-    cc = data.get('cc', '')
-    subject = data.get('subject', '')
-    body = data.get('body', '')
+    to = data.get('to') or ''
+    cc = data.get('cc') or ''
+    subject = data.get('subject') or ''
+    body = data.get('body') or ''
     if not to or not subject:
         return jsonify({'error': '받는 사람과 제목이 필요합니다.'}), 400
+    translate_to = str(data.get('translate_to') or '').strip()
+    translated_code = ''
+    if translate_to:
+        if translate_to not in _MAIL_LANG_NAMES:
+            return jsonify({'error': '지원하지 않는 번역 언어입니다.'}), 400
+        if translate_to != 'ko':
+            if len(body or '') > 12000:
+                return jsonify({'error': '답장이 너무 깁니다. 12,000자 이하로 작성해 주세요.'}), 400
+            sep = '\n\n--- 원문 ---\n'
+            quote_suffix = ''
+            reply_text = body
+            if sep in body:
+                reply_text, quoted = body.split(sep, 1)
+                quote_suffix = sep + quoted
+            if not (reply_text or '').strip():
+                return jsonify({'error': '번역할 답장 본문을 입력해 주세요.'}), 400
+            tr_times = [t for t in _MAIL_TRANSLATE_TIMES[uid] if now - t < 3600]
+            if len(tr_times) >= 60:
+                return jsonify({'error': '번역 한도(시간당 60회)를 초과했습니다.'}), 429
+            m = re.match(r'^((?:re|답장)\s*:\s*)', subject, re.IGNORECASE)
+            prefix = m.group(1) if m else ''
+            subj_core = subject[m.end():] if m else subject
+            try:
+                (trans_subject, trans_body), cached = _translate_reply_fields(
+                    translate_to, subj_core, reply_text)
+            except Exception as exc:  # noqa: BLE001
+                return jsonify({'error': '번역 실패로 발송하지 않았습니다: ' + str(exc)[:160]}), 502
+            if not cached:
+                _MAIL_TRANSLATE_TIMES[uid] = tr_times + [now]
+            if subj_core.strip() and trans_subject:
+                subject = (prefix + trans_subject).strip()
+            body = (
+                trans_body.strip()
+                + '\n\n' + ('-' * 40)
+                + '\n[한국어 원문 / Original Korean]\n'
+                + reply_text.strip()
+                + quote_suffix
+            )
+            translated_code = translate_to
     try:
         ok, err = mailbox_pop3.send_mail(
             to, subject, body, cc=cc,
@@ -461,7 +669,14 @@ def api_admin_inbox_send():
     if not ok:
         return jsonify({'error': err or '발송 실패'}), 400
     _MAIL_SEND_TIMES[uid] = times + [now]
-    return jsonify({'ok': True})
+    out = {'ok': True}
+    if translated_code:
+        out.update({
+            'translated': translated_code,
+            'translated_name': _MAIL_LANG_NAMES.get(translated_code, translated_code),
+            'subject': subject,
+        })
+    return jsonify(out)
 
 
 @admin_bp.route('/api/admin/inbox/bulk', methods=['POST'])
@@ -515,7 +730,7 @@ def api_admin_inbox_translate():
     if not text:
         return jsonify({'error': '번역할 내용이 없습니다.'}), 400
     text = text[:10000]
-    names = {'ko': '한국어', 'en': 'English', 'ja': '日本語', 'zh': '中文'}
+    names = _MAIL_LANG_NAMES
     if target not in names:
         target = 'ko'
     key = (target, hashlib.md5(text.encode('utf-8')).hexdigest())
@@ -649,6 +864,7 @@ tr.unseen td{font-weight:700}
 .badge{padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700}
 .sent{background:#e7f7ee;color:#0f7a3d}.failed{background:#fdecea;color:#c0261a}.dev,.not_configured{background:#eef1f5;color:#5b6472}
 .pr{background:#fff1e6;color:#b45309}
+.phishing{background:#fdecea;color:#c0261a}
 .muted{color:#5b6472;font-size:12px}
 .hidden{display:none}
 #detailBody{white-space:pre-wrap;background:#f7f9fc;border:1px solid #eef1f5;border-radius:10px;padding:12px;max-height:52vh;overflow:auto;font-size:13px;margin-top:10px}
@@ -682,6 +898,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
       <button onclick="openCompose()">새 메일</button>
       <button class="ghost" onclick="enablePush()">알림 켜기</button>
       <span id="pushStatus" class="muted"></span>
+      <button class="ghost" onclick="runAiPhishingScan()">🤖 AI 피싱 점검</button>
+      <span id="aiScanStatus" class="muted"></span>
       <span class="sp"></span>
       <span id="inboxMeta" class="muted"></span>
     </div>
@@ -693,6 +911,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
       <button id="bulkImp" onclick="bulkAction('important')" disabled>선택 중요보관</button>
       <label class="muted" style="margin-left:auto;display:flex;gap:5px;align-items:center">
         <input type="checkbox" id="hideBounce" checked onchange="loadInbox()"> 배달실패 숨기기
+      </label>
+      <label class="muted" style="display:flex;gap:5px;align-items:center">
+        <input type="checkbox" id="hidePhishing" checked onchange="loadInbox()"> 피싱 의심 숨기기
       </label>
     </div>
     <table><thead><tr><th class="selcol"><input type="checkbox" id="selAll" onclick="selectAll(this.checked)"></th><th>시간</th><th>보낸사람</th><th>제목</th><th>크기</th><th>작업</th></tr></thead><tbody id="inboxRows"></tbody></table>
@@ -721,6 +942,13 @@ button:disabled{opacity:.5;cursor:not-allowed}
       <label>받는 사람 <input id="cTo" placeholder="name@example.com"></label>
       <label>참조 <input id="cCc" placeholder="(선택)"></label>
       <label>제목 <input id="cSubject"></label>
+      <div id="cTransRow" class="actions hidden" style="margin-top:0;align-items:center">
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin:0">
+          <input type="checkbox" id="cTransOn" checked onchange="updateTransHint()"> 상대 언어로 번역해 함께 보내기
+        </label>
+        <select id="cTransLang" class="trsel" onchange="updateTransHint()"></select>
+        <span id="cTransHint" class="muted"></span>
+      </div>
       <textarea id="cBody" rows="12" placeholder="본문"></textarea>
       <div class="actions">
         <button onclick="sendMail()">보내기</button>
@@ -752,8 +980,11 @@ async function loadInbox(){
     const all=await r.json();
     if(!Array.isArray(all)){q('#inboxRows').innerHTML='<tr><td colspan="6" class="muted">'+esc(all.error||'오류')+'</td></tr>';return;}
     const hideBounce=q('#hideBounce')?q('#hideBounce').checked:true;
-    const rows=hideBounce?all.filter(x=>!isBounce(x)):all;
+    let rows=hideBounce?all.filter(x=>!isBounce(x)):all;
     const hidden=all.length-rows.length;
+    const hidePhish=q('#hidePhishing')?q('#hidePhishing').checked:true;
+    const phishCount=rows.filter(x=>x.ai_verdict==='phishing').length;
+    if(hidePhish) rows=rows.filter(x=>x.ai_verdict!=='phishing');
     INBOX=rows;
     closeDetail();
     const tb=q('#inboxRows'); tb.innerHTML='';
@@ -762,10 +993,12 @@ async function loadInbox(){
       const tr=document.createElement('tr');
       tr.dataset.uid=x.uid;
       tr.className='row'+(x.seen?'':' unseen');
+      const phishBadge=x.ai_verdict==='phishing'?'<span class="badge phishing">🚨 피싱 의심</span> ':(
+        x.ai_verdict==='suspicious'?'<span class="badge pr">⚠️ 피싱 주의</span> ':'');
       tr.innerHTML='<td class="selcol"><input type="checkbox" class="rowchk" data-uid="'+esc(x.uid)+'" onclick="event.stopPropagation();updateSel()"></td>'
         +'<td>'+esc(fmtDate(x.date))+'</td>'
         +'<td>'+esc(x.from)+'<div class="muted">'+esc(x.from_addr)+'</div></td>'
-        +'<td>'+esc(x.subject)+' '+(x.priority?'<span class="badge pr">중요</span>':'')+'</td>'
+        +'<td>'+phishBadge+esc(x.subject)+' '+(x.priority?'<span class="badge pr">중요</span>':'')+'</td>'
         +'<td>'+esc(fmtSize(x.size))+'</td>'
         +'<td><button class="ghost" onclick="event.stopPropagation();openDetail(\''+encodeURIComponent(x.uid)+'\')">보기</button> '
         +'<button onclick="event.stopPropagation();replyByUid(\''+encodeURIComponent(x.uid)+'\')">답장</button></td>';
@@ -773,7 +1006,8 @@ async function loadInbox(){
       tb.appendChild(tr);
     });
     const pr=rows.filter(x=>x.priority&&!x.seen).length;
-    if(meta)meta.textContent='총 '+all.length+'통'+(hidden?(' · 배달실패 '+hidden+'통 숨김'):'')+(pr?(' · 중요 '+pr+'통'):'');
+    const hiddenPhish=hidePhish?phishCount:0;
+    if(meta)meta.textContent='총 '+all.length+'통'+(hidden?(' · 배달실패 '+hidden+'통 숨김'):'')+(hiddenPhish?(' · 피싱 의심 '+hiddenPhish+'통 숨김'):'')+(pr?(' · 중요 '+pr+'통'):'');
     const sa=q('#selAll'); if(sa)sa.checked=false;
     updateSel();
     loadStatus();
@@ -808,6 +1042,13 @@ async function openDetail(uidEnc){
     att.textContent=(d.attachments&&d.attachments.length)?('첨부: '+d.attachments.join(', ')):'';
     const note=document.createElement('div'); note.className='dhead';
     note.textContent=isBounce(d)?'※ 배달 실패 알림 메일입니다. 원문 발신자에게 답장하려면 본문의 원문 주소를 확인해 주세요.':'';
+    const aiNote=document.createElement('div');
+    if(d.ai_verdict==='phishing'||d.ai_verdict==='suspicious'){
+      aiNote.className='alert '+(d.ai_verdict==='phishing'?'alert-danger':'alert-warning')+' py-2 px-3 small mb-2';
+      const label=d.ai_verdict==='phishing'?'🚨 AI 피싱 의심':'⚠️ AI 피싱 주의';
+      aiNote.textContent=label+(d.ai_score?(' ('+d.ai_score+'점)'):'')+(d.ai_reason?(' — '+d.ai_reason):'')
+        +(d.ai_verdict==='phishing'?' · 링크·첨부를 열지 말고 정보를 입력하지 마세요.':'');
+    }
     const trans=document.createElement('div'); trans.className='transbox hidden';
     const trHead=document.createElement('div'); trHead.className='dhead';
     const trPre=document.createElement('pre');
@@ -822,7 +1063,7 @@ async function openDetail(uidEnc){
     const db=document.createElement('button'); db.className='danger'; db.textContent='삭제'; db.onclick=deleteCurrent;
     const cb=document.createElement('button'); cb.className='ghost'; cb.textContent='닫기'; cb.onclick=closeDetail;
     act.append(rb,sb,trSel,trBtn,db,cb);
-    td.append(head,sub,pre,trans,att,note,act);
+    td.append(head,sub,aiNote,pre,trans,att,note,act);
     row.classList.remove('unseen');
     const it=INBOX.find(x=>x.uid===uid); if(it)it.seen=true;
     loadStatus();
@@ -855,9 +1096,35 @@ async function translateDetail(d,target,head,pre,box){
     pre.textContent=x.text||'';
   }catch(e){head.textContent='번역 실패';pre.textContent=String(e);}
 }
+async function runAiPhishingScan(){
+  const st=q('#aiScanStatus');
+  if(st) st.textContent='AI 피싱 점검 중…';
+  try{
+    const r=await fetch('/api/admin/inbox/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+    const d=await r.json();
+    if(!r.ok){ if(st) st.textContent='실패: '+(d.error||''); return; }
+    if(st) st.textContent='점검 완료: 피싱 의심 '+d.phishing+'통 · 주의 '+d.suspicious+'통'+(d.scanned?(' (신규 '+d.scanned+'통)'):' (새 메일 없음)');
+    loadInbox();
+  }catch(e){ if(st) st.textContent='오류: '+e; }
+}
+const REPLY_LANGS={ko:'한국어',en:'English',ja:'日本語',zh:'中文',de:'Deutsch',fr:'Français',es:'Español',pt:'Português',it:'Italiano',ru:'Русский',vi:'Tiếng Việt',th:'ไทย',id:'Bahasa Indonesia',ar:'العربية',tr:'Türkçe',hi:'हिन्दी',mn:'Монгол хэл',nl:'Nederlands',sv:'Svenska',pl:'Polski',uk:'Українська'};
+function initReplyLangs(){
+  const sel=q('#cTransLang'); if(!sel||sel.options.length) return;
+  Object.keys(REPLY_LANGS).forEach(code=>{
+    const o=document.createElement('option'); o.value=code; o.textContent=REPLY_LANGS[code]; sel.appendChild(o);
+  });
+}
+function updateTransHint(){
+  const sel=q('#cTransLang'), hint=q('#cTransHint'), on=q('#cTransOn');
+  if(!sel||!hint||!on) return;
+  if(!on.checked){hint.textContent='체크하면 번역문과 한국어 원문을 함께 보냅니다.';return;}
+  if(sel.value==='ko'){hint.textContent='한국어는 번역하지 않고 원문만 보냅니다.';return;}
+  hint.textContent='번역문('+(REPLY_LANGS[sel.value]||sel.value)+') + 한국어 원문을 함께 보냅니다.';
+}
 function shareCurrent(){
   if(!DETAIL) return;
   REPLY=null;
+  q('#cTransRow').classList.add('hidden');
   q('#composeTitle').textContent='편지로 공유';
   q('#cTo').value='';
   q('#cCc').value='';
@@ -914,6 +1181,12 @@ function openReply(d){
   q('#cCc').value='';
   q('#cSubject').value='Re: '+(d.subject||'');
   q('#cBody').value='\n\n--- 원문 ---\n'+(d.body_text||'').slice(0,4000);
+  initReplyLangs();
+  const lang=REPLY_LANGS[d.suggested_lang]?d.suggested_lang:'en';
+  q('#cTransLang').value=lang;
+  q('#cTransOn').checked=(lang!=='ko');
+  q('#cTransRow').classList.remove('hidden');
+  updateTransHint();
   q('#sendStatus').textContent='';
   q('#composeBox').classList.remove('hidden');
   q('#composeBox').scrollIntoView({behavior:'smooth'});
@@ -922,6 +1195,7 @@ function openCompose(){
   REPLY=null;
   q('#composeTitle').textContent='새 메일';
   q('#cTo').value='';q('#cCc').value='';q('#cSubject').value='';q('#cBody').value='';
+  q('#cTransRow').classList.add('hidden');
   q('#sendStatus').textContent='';
   q('#composeBox').classList.remove('hidden');
   q('#composeBox').scrollIntoView({behavior:'smooth'});
@@ -929,14 +1203,18 @@ function openCompose(){
 function closeCompose(){q('#composeBox').classList.add('hidden');}
 async function sendMail(){
   const payload={to:q('#cTo').value.trim(),cc:q('#cCc').value.trim(),subject:q('#cSubject').value.trim(),body:q('#cBody').value};
+  const transRow=q('#cTransRow');
+  const transOn=transRow&&!transRow.classList.contains('hidden')&&q('#cTransOn').checked;
+  const transLang=q('#cTransLang').value;
+  if(transOn&&transLang&&transLang!=='ko') payload.translate_to=transLang;
   if(REPLY&&REPLY.message_id){payload.in_reply_to=REPLY.message_id;payload.references=REPLY.message_id;}
-  q('#sendStatus').textContent='보내는 중…';
+  q('#sendStatus').textContent=payload.translate_to?'번역 후 보내는 중…':'보내는 중…';
   try{
     const r=await fetch('/api/admin/inbox/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const d=await r.json();
     if(!r.ok){q('#sendStatus').textContent='실패: '+(d.error||'');return;}
-    q('#sendStatus').textContent='발송 완료';
-    setTimeout(closeCompose,800);
+    q('#sendStatus').textContent=d.translated?('발송 완료 ('+(d.translated_name||d.translated)+' 번역 + 한국어 원문)'):'발송 완료';
+    setTimeout(closeCompose,d.translated?2200:800);
   }catch(e){q('#sendStatus').textContent='실패: '+e;}
 }
 async function deleteCurrent(){

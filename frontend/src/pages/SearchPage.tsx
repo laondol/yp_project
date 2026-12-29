@@ -19,6 +19,7 @@ interface SearchResponse {
   posts?: SearchResult[]
   shares?: SearchResult[]
   news?: SearchResult[]
+  yard?: SearchResult[]
 }
 
 export default function SearchPage() {
@@ -117,16 +118,19 @@ export default function SearchPage() {
           {renderGroup('제안', results.posts, '/post/')}
           {renderGroup('공유', results.shares, '/share/detail/')}
           {renderGroup('소식', results.news, '/news/')}
+          {renderGroup('마당', results.yard, '/yard/')}
 
           {(!results.posts || results.posts.length === 0) &&
            (!results.shares || results.shares.length === 0) &&
-           (!results.news || results.news.length === 0) && (
+           (!results.news || results.news.length === 0) &&
+           (!results.yard || results.yard.length === 0) && (
             <EmptyState icon="🔍" title={`"${query}"에 대한 검색 결과가 없습니다`} />
           )}
 
           {results.posts?.length === 0 && emptyGroup('제안', results.posts)}
           {results.shares?.length === 0 && emptyGroup('공유', results.shares)}
           {results.news?.length === 0 && emptyGroup('소식', results.news)}
+          {results.yard?.length === 0 && emptyGroup('마당', results.yard)}
         </>
       )}
 

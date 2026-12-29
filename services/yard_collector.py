@@ -585,6 +585,10 @@ def collect_yard_notices():
     gov_new = _collect_yp_gov()
     total_new += gov_new
 
+    # 4-2) 경기도청 고시·공고 중 양평 관련 수집
+    gg_new = _collect_gg_gov()
+    total_new += gg_new
+
     # 5) 양평매력캠퍼스(평생학습센터) 강좌 + 공지사항 수집
     edu_new = _collect_yp_edu()
     total_new += edu_new
@@ -622,7 +626,7 @@ def collect_yard_notices():
         db.session.commit()
         print(f'[YARD] 과거(지난 일정/방치) 미승인 {len(past_ids)}건 삭제 (블랙리스트 {len(_urls)}건)')
 
-    print(f'[YARD] 마당 소식 자동 수집 완료: 신규 {total_new}건 (단체블로그 {org_new}건, 군청 {gov_new}건, 평생학습 {edu_new}건, 관광 {tour_new}건)')
+    print(f'[YARD] 마당 소식 자동 수집 완료: 신규 {total_new}건 (단체블로그 {org_new}건, 군청 {gov_new}건, 경기도 {gg_new}건, 평생학습 {edu_new}건, 관광 {tour_new}건)')
     return total_new
 
 def _title_similarity_blocked(title):
@@ -806,6 +810,74 @@ def _collect_yp_gov():
     except Exception as e:
         print(f'[YARD-GOV] 고시·공고 수집 오류: {e}')
 
+    return total
+
+
+def _collect_gg_gov():
+    """경기도청 고시·공고 게시판에서 양평 관련 항목 수집 (gg.go.kr AJAX 목록 API)"""
+    import html as _html
+    from datetime import timedelta
+    from models import YardPost, db
+
+    total = 0
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Referer': 'https://www.gg.go.kr/bbs/board.do?bsIdx=469&menuId=1547',
+    }
+    try:
+        res = requests.post(
+            'https://www.gg.go.kr/ajax/board/getList.do',
+            data={
+                'bsIdx': '469', 'bcIdx': '0', 'menuId': '1547',
+                'isManager': 'false', 'isCharge': 'false',
+                'keyfield': 'SUBJECT', 'keyword': '양평',
+                'offset': '0', 'limit': '20',
+            },
+            headers=headers, timeout=15,
+        )
+        if res.status_code != 200:
+            print(f'[YARD-GG] 목록 오류 HTTP {res.status_code}')
+            return 0
+        items = (res.json() or {}).get('items') or []
+        cutoff = datetime.now() - timedelta(days=30)
+        saved = 0
+        for it in items:
+            subject = _html.unescape(_clean(it.get('SUBJECT') or ''))
+            b_idx = str(it.get('B_IDX') or '').strip()
+            write_date = str(it.get('WRITE_DATE2') or '').strip()
+            if len(subject) < 5 or not b_idx:
+                continue
+            try:
+                if datetime.strptime(write_date[:10], '%Y-%m-%d') < cutoff:
+                    continue
+            except ValueError:
+                pass
+            link = f'https://www.gg.go.kr/bbs/boardView.do?bIdx={b_idx}&bsIdx=469&bcIdx=0&menuId=1547'
+            disp_title, post_cat = _classify_notice_title(subject, '[경기도]', default_cat='notice')
+            if YardPost.query.filter_by(source_url=link).first() or _yard_url_blocked(link):
+                continue
+            if _title_similarity_blocked(disp_title):
+                continue
+            p = YardPost(
+                title=disp_title[:300],
+                content=f'{subject}\n\n출처: 경기도청 고시·공고 ({write_date[:10]})',
+                source_type='gov_auto',
+                platform='gg',
+                source_url=link[:500],
+                author_name='경기도청',
+                is_approved=False,  # 관리자 승인 후 공개
+                category=post_cat,
+                created_at=datetime.now(),
+            )
+            db.session.add(p)
+            total += 1
+            saved += 1
+        db.session.commit()
+        print(f'[YARD-GG] 경기도 고시·공고(양평): 확인 {len(items)}건, 신규 {saved}건')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[YARD-GG] 경기도 고시·공고 수집 오류: {e}')
     return total
 
 

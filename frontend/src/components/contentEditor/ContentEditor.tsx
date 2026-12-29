@@ -37,6 +37,7 @@ interface ContentEditorProps {
   fileUploadUrl?: string
   placeholder?: string
   onLocationChange?: (loc: LocationValue) => void
+  onUploadingChange?: (uploading: boolean) => void
 }
 
 type OverlayBox = { x: number; y: number; w: number; h: number; deg: number }
@@ -50,6 +51,7 @@ const ContentEditor = forwardRef<ContentEditorHandle, ContentEditorProps>(functi
   fileUploadUrl = '/api/upload/file',
   placeholder = '내용을 입력해 주세요. (사진은 Ctrl+V로 붙여넣기 가능)',
   onLocationChange,
+  onUploadingChange,
 }, ref) {
   const isMobile = useIsMobile()
   const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false)
@@ -798,6 +800,7 @@ const ContentEditor = forwardRef<ContentEditorHandle, ContentEditorProps>(functi
     const files = e.target.files
     if (!files?.length) return
     setFileUploading(true)
+    onUploadingChange?.(true)
     try {
       for (const f of Array.from(files)) {
         const fd = new FormData()
@@ -820,6 +823,7 @@ const ContentEditor = forwardRef<ContentEditorHandle, ContentEditorProps>(functi
       alert('파일 업로드 실패: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setFileUploading(false)
+      onUploadingChange?.(false)
       if (fileAttachRef.current) fileAttachRef.current.value = ''
     }
   }

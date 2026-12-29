@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
-import { AuthProvider } from './contexts/AuthContext'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { AuthProvider, useAuth } from './contexts/AuthContext'
 import NavBar from './components/NavBar'
 import ProtectedRoute from './components/ProtectedRoute'
 import LegalLayout from './components/LegalLayout'
@@ -9,6 +9,14 @@ import ShareList from './pages/ShareList'
 import ShareDetail from './pages/ShareDetail'
 import ShareReport from './pages/ShareReport'
 import ShareEdit from './pages/ShareEdit'
+
+function HomeRoute() {
+  const { user, introEnabled, loading } = useAuth()
+  if (loading) return null
+  // 홈을 회원정보페이지로 지정한 경우, 루트 접속 시 회원정보로 이동
+  if (user && introEnabled) return <Navigate to={`/user/${user.id}`} replace />
+  return <IntroPage />
+}
 
 import EpubList from './pages/EpubList'
 import EpubEditor from './pages/EpubEditor'
@@ -167,7 +175,7 @@ export default function App() {
         <div className={isPopup ? '' : 'container pb-5'} style={isPopup ? { paddingTop: 5, paddingBottom: 5, paddingLeft: 10, paddingRight: 10 } : undefined}>
           <Routes>
             {/* Public: intro / auth / share (공유마당) */}
-            <Route path="/" element={<IntroPage />} />
+            <Route path="/" element={<HomeRoute />} />
             <Route path="/intro" element={<IntroPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />

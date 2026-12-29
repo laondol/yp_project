@@ -86,11 +86,13 @@ def _log_usage(feature, model, usage):
         pass
 
 
-def _chat(feature, messages, timeout=60, max_tokens=None, json_mode=False):
+def _chat(feature, messages, timeout=60, max_tokens=None, json_mode=False, reasoning_effort=None):
     client = _motif_client()
     model, default_max = _route(feature)
     kwargs = dict(model=model, messages=messages, timeout=timeout,
                   max_tokens=max_tokens or default_max)
+    if reasoning_effort:
+        kwargs["reasoning_effort"] = reasoning_effort
     if json_mode:
         try:
             resp = client.chat.completions.create(**kwargs, response_format={"type": "json_object"})
@@ -102,22 +104,26 @@ def _chat(feature, messages, timeout=60, max_tokens=None, json_mode=False):
     return resp.choices[0].message.content or ''
 
 
-def ai_text(feature, prompt, system='', timeout=60, max_tokens=None):
+def ai_text(feature, prompt, system='', timeout=60, max_tokens=None, reasoning_effort=None):
     messages = ([{"role": "system", "content": system}] if system else []) + [
         {"role": "user", "content": prompt}]
     try:
-        return _chat(feature, messages, timeout, max_tokens).strip()
+        return _chat(feature, messages, timeout, max_tokens, reasoning_effort=reasoning_effort).strip()
     except Exception as e:
         print(f"[AI text:{feature}] error: {e}")
         return None
 
 
-def ai_json(feature, system, user, timeout=60, max_tokens=None):
+def ai_json(feature, system, user, timeout=60, max_tokens=None, reasoning_effort=None):
     try:
         out = _chat(feature, [{"role": "system", "content": system},
                               {"role": "user", "content": user}],
-                    timeout, max_tokens, json_mode=True)
-        return _extract_json(out) or {}
+                    timeout, max_tokens, json_mode=True, reasoning_effort=reasoning_effort)
+        data = _extract_json(out)
+        if data is None:
+            print(f"[AI json:{feature}] parse failed: {(out or '')[:300]}")
+            return {}
+        return data
     except Exception as e:
         print(f"[AI json:{feature}] error: {e}")
         return {}

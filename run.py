@@ -428,6 +428,18 @@ def create_app():
                     with db.engine.connect() as _conn:
                         _conn.execute(_sa_text(_sql))
                         _conn.commit()
+            if 'mail_seen' in _tbls:
+                _mcols = [c['name'] for c in _inspector.get_columns('mail_seen')]
+                for _col, _def in [
+                    ('ai_verdict', "VARCHAR(20) DEFAULT ''"),
+                    ('ai_score', 'INTEGER DEFAULT 0'),
+                    ('ai_reason', 'TEXT'),
+                    ('ai_checked_at', 'TIMESTAMP'),
+                ]:
+                    if _col not in _mcols:
+                        with db.engine.connect() as _conn:
+                            _conn.execute(_sa_text(f'ALTER TABLE mail_seen ADD COLUMN {_col} {_def}'))
+                            _conn.commit()
             print("[OK] 신규 컬럼 마이그레이션 완료")
         except Exception as e:
             print(f"[SKIP] 컬럼 마이그레이션: {e}")

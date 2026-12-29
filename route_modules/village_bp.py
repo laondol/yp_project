@@ -96,23 +96,37 @@ def village_message_all():
     attachment_path = None
     file = request.files.get('attachment')
     if file and file.filename:
-        from services.security import validate_upload, secure_save
-        ok, msg = validate_upload(file)
-        if ok:
-            try:
-                import os as _os
-                upload_dir = _os.path.join(current_app.config['UPLOAD_FOLDER'], 'village_msg')
-                _os.makedirs(upload_dir, exist_ok=True)
-                attachment_path = secure_save(file, upload_dir)
-                # FTP 백업 (이중저장)
-                try:
-                    from services.security import ftp_backup
-                    _abs = _os.path.join(current_app.root_path, attachment_path.lstrip('/'))
-                    ftp_backup(_abs, 'village_msg')
-                except Exception:
-                    pass
-            except Exception:
-                pass
+        # 마을 전체편지 첨부는 이미지뿐 아니라 일반 문서도 허용한다.
+        # (기존 validate_upload는 이미지 전용이라 PDF·문서·압축파일이 조용히 누락됐음)
+        import os as _os
+        import re as _re
+        import uuid as _uuid
+        try:
+            original = file.filename or 'file'
+            ext = original.rsplit('.', 1)[1].lower() if '.' in original else ''
+            ext = _re.sub(r'[^a-z0-9]', '', ext)[:12]
+            max_mb = int(current_app.config.get('MAX_ATTACHMENT_MB', 50))
+            max_bytes = max_mb * 1024 * 1024
+            upload_dir = current_app.config.get('ATTACHMENT_FOLDER') or _os.path.join(
+                current_app.config['UPLOAD_FOLDER'], '..', '..', 'private_uploads', 'general_files'
+            )
+            upload_dir = _os.path.abspath(upload_dir)
+            _os.makedirs(upload_dir, exist_ok=True)
+            safe_name = _uuid.uuid4().hex + ('.' + ext if ext else '')
+            save_path = _os.path.join(upload_dir, safe_name)
+            file.seek(0)
+            file.save(save_path)
+            size = _os.path.getsize(save_path)
+            if size > max_bytes:
+                _os.remove(save_path)
+                return jsonify({"error": f"첨부파일은 {max_mb}MB까지 가능합니다."}), 413
+            if size == 0:
+                _os.remove(save_path)
+                return jsonify({"error": "빈 파일은 첨부할 수 없습니다."}), 400
+            attachment_path = '/files/' + safe_name
+        except Exception as e:
+            current_app.logger.warning('village message attachment save failed: %s', e)
+            return jsonify({"error": "첨부파일 저장에 실패했습니다."}), 500
     from sqlalchemy import or_, and_
     conditions = [and_(User.town == m, User.village == r) for m, r in zip(myeon_list, ri_list)]
     receivers = User.query.filter(User.id != uid, or_(*conditions)).all() if conditions else []
