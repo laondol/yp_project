@@ -318,7 +318,11 @@ def _archive_expired_rejected():
         ShareReport.rejected_at < cutoff
     ).all()
     for r in expired:
-        # 로컬 파일 삭제 (FTP 백업이 이미 존재)
+        # 폐기 파일은 NAS archive에 보관 후 로컬 삭제
+        try:
+            from services.nas_storage import archive_and_remove
+        except Exception:
+            archive_and_remove = None
         for attr in ('image_path', 'drawing_path', 'video_path'):
             p = getattr(r, attr, None)
             if not p:
@@ -326,7 +330,10 @@ def _archive_expired_rejected():
             src = os.path.join(app.root_path, p.lstrip('/'))
             if os.path.exists(src):
                 try:
-                    os.remove(src)
+                    if archive_and_remove:
+                        archive_and_remove(src, category='share_reports_expired')
+                    else:
+                        os.remove(src)
                 except Exception:
                     pass
         if r.extra_images:
@@ -337,11 +344,14 @@ def _archive_expired_rejected():
                 src = os.path.join(app.root_path, ep.lstrip('/'))
                 if os.path.exists(src):
                     try:
-                        os.remove(src)
+                        if archive_and_remove:
+                            archive_and_remove(src, category='share_reports_expired')
+                        else:
+                            os.remove(src)
                     except Exception:
                         pass
         db.session.delete(r)
-        print(f"[WORKER] #{r.id} rejected >30d → local files deleted (FTP backup preserved), removed from DB")
+        print(f"[WORKER] #{r.id} rejected >30d → NAS archive 보관 후 로컬 파일 삭제, removed from DB")
 
 
 def process_all():

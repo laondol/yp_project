@@ -150,10 +150,20 @@ def main():
         print(f'[모드] {"실제삭제" if args.delete else "DRY-RUN(삭제 안 함)"}')
 
         deleted = 0
+        try:
+            from services.nas_storage import archive_and_remove
+        except Exception:
+            archive_and_remove = None
         for fp in orphan:
             if args.delete:
                 try:
-                    os.remove(fp)
+                    if archive_and_remove:
+                        ok = archive_and_remove(fp, category='orphan_uploads')
+                        if not ok:
+                            print('  SKIP(NAS 보관 실패)', fp)
+                            continue
+                    else:
+                        os.remove(fp)
                     deleted += 1
                 except Exception as e:
                     print('  ERR', fp, e)

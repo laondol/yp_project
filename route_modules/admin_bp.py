@@ -1164,8 +1164,8 @@ def _safe_delete_user_file(path):
             current_app.logger.warning('[USER-DELETE] 차단된 경로: %s', path)
             return False
         if os.path.isfile(abs_path):
-            os.remove(abs_path)
-            return True
+            from services.nas_storage import archive_and_remove
+            return archive_and_remove(abs_path, category='deleted_files')
     except Exception as e:
         current_app.logger.warning('[USER-DELETE] 파일 삭제 실패 %s: %s', path, e)
     return False
@@ -1418,8 +1418,9 @@ def verify_user(user_id, action):
         file_abs_path = os.path.join(current_app.config['UPLOAD_FOLDER'], 'bills', os.path.basename(user.bill_image_path))
         try:
             if os.path.exists(file_abs_path):
-                os.remove(file_abs_path)
-                print(f"🔥 주민 보안 자치 규약에 따라 {user.real_name}님의 고지서 사진 파일을 완전 파기했습니다.")
+                from services.nas_storage import archive_and_remove
+                archive_and_remove(file_abs_path, category='bills')
+                print(f"🔥 주민 보안 자치 규약에 따라 {user.real_name}님의 고지서 사진 파일을 NAS 보관 후 로컬에서 파기했습니다.")
         except Exception as e:
             print(f"파일 삭제 에러: {e}")
         user.bill_image_path = None

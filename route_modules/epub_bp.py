@@ -187,7 +187,9 @@ def api_epub_book_delete(book_id):
         for m in EpubMedia.query.filter_by(page_id=p.id).all():
             try:
                 fp = os.path.join(current_app.root_path, m.file_path.lstrip('/'))
-                if os.path.exists(fp): os.remove(fp)
+                if os.path.exists(fp):
+                    from services.nas_storage import archive_and_remove
+                    archive_and_remove(fp, category='epub_media')
             except Exception:
                 pass
             db.session.delete(m)
@@ -247,7 +249,9 @@ def api_epub_page_delete(page_id):
     for m in EpubMedia.query.filter_by(page_id=page_id).all():
         try:
             fp = os.path.join(current_app.root_path, m.file_path.lstrip('/'))
-            if os.path.exists(fp): os.remove(fp)
+            if os.path.exists(fp):
+                from services.nas_storage import archive_and_remove
+                archive_and_remove(fp, category='epub_media')
         except Exception:
             pass
         db.session.delete(m)
@@ -349,7 +353,9 @@ def api_epub_media_delete(media_id):
         return jsonify({"status": "error", "msg": "권한 없음"}), 403
     try:
         fp = os.path.join(current_app.root_path, media.file_path.lstrip('/'))
-        if os.path.exists(fp): os.remove(fp)
+        if os.path.exists(fp):
+            from services.nas_storage import archive_and_remove
+            archive_and_remove(fp, category='epub_media')
     except Exception:
         pass
     db.session.delete(media)

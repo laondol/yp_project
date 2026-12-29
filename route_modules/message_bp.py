@@ -943,6 +943,12 @@ def api_message_upload_image():
     _os.makedirs(upload_dir, exist_ok=True)
     try:
         path = secure_save(file, upload_dir)
+        try:
+            from services.nas_storage import store_upload
+            _abs = _os.path.join(current_app.root_path, path.lstrip('/'))
+            store_upload(_abs, 'message_images')
+        except Exception as _e:
+            current_app.logger.warning('[NAS] 메시지 이미지 보관 실패: %s', _e)
         url = '/static/uploads/message_images/' + _os.path.basename(path)
         return jsonify({'status': 'success', 'url': url})
     except Exception as e:

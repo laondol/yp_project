@@ -369,8 +369,8 @@ def run_proposal_review_scheduler(app):
 
 
 def run_attachment_archive_scheduler(app):
-    """매일 큰 파일/오래된 파일의 로컬 사본을 NAS-only로 전환"""
-    time.sleep(180)
+    """큰 파일/오래된 파일의 로컬 사본을 주기적으로 NAS-only로 전환"""
+    time.sleep(120)
     while True:
         try:
             with app.app_context():
@@ -379,7 +379,7 @@ def run_attachment_archive_scheduler(app):
                 print(f"[ATTACHMENT-ARCHIVE] {stats}")
         except Exception as e:
             print(f"[ATTACHMENT-ARCHIVE] error: {e}")
-        time.sleep(86400)
+        time.sleep(600)
 
 
 def run_gbis_sync_scheduler(app):

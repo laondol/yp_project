@@ -984,6 +984,11 @@ def api_yard_comment(post_id):
         upload_dir = os.path.join(current_app.root_path, 'static', 'uploads', 'yard_comments')
         try:
             image_path = secure_save(file, upload_dir, max_mb=10)
+            try:
+                from services.nas_storage import store_upload
+                store_upload(os.path.join(current_app.root_path, image_path.lstrip('/')), 'yard_comments')
+            except Exception as _e:
+                current_app.logger.warning('[NAS] yard 댓글 이미지 보관 실패: %s', _e)
         except ValueError as e:
             return jsonify({"status": "error", "msg": str(e)[:80]}), 400
 

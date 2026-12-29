@@ -2,7 +2,7 @@ import os
 from datetime import datetime
 from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
-from flask import Flask, send_file, send_from_directory, request, jsonify, session
+from flask import current_app, Flask, send_file, send_from_directory, request, jsonify, session
 from flask_migrate import Migrate
 from config import Config
 from models import db, User
@@ -452,6 +452,24 @@ def block_legacy_attachment_paths():
     # 일반 첨부파일은 /files/ 다운로드 라우트로만 제공한다.
     if request.path.startswith('/static/uploads/general_files'):
         return 'Not Found', 404
+
+
+@app.before_request
+def nas_static_upload_fallback():
+    """로컬에 없는 업로드 파일은 NAS에서 스트리밍 제공 (큰 파일 NAS-only 대응)."""
+    if request.method not in ('GET', 'HEAD') or not request.path.startswith('/static/uploads/'):
+        return None
+    try:
+        from services.nas_storage import static_fallback_response
+        resp = static_fallback_response(request.path)
+        if resp is not None:
+            return resp
+    except Exception as e:
+        try:
+            current_app.logger.warning('[NAS] 정적 파일 폴백 실패 %s: %s', request.path, e)
+        except Exception:
+            pass
+    return None
 
 _APP_STARTED_AT = datetime.now().isoformat(timespec='seconds')
 

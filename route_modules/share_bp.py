@@ -568,12 +568,13 @@ def share_report_edit(report_id):
             if report.extra_images:
                 existing += [_norm(e) for e in report.extra_images.split(',') if e.strip()]
             kept = [e for e in existing if e not in delete_imgs]
-            # 실제 파일 삭제
+            # 실제 파일 삭제 (폐기 전 NAS archive 보관)
             import os as _os
+            from services.nas_storage import archive_and_remove
             for d in delete_imgs:
                 try:
                     fp = _os.path.join(current_app.root_path, d.lstrip('/'))
-                    if _os.path.exists(fp): _os.remove(fp)
+                    if _os.path.exists(fp): archive_and_remove(fp, category='share_reports')
                 except Exception:
                     pass
             report.image_path = kept[0] if kept else ''
@@ -657,10 +658,12 @@ def share_report_edit(report_id):
                             if old_path in parts:
                                 parts[parts.index(old_path)] = new_rel
                                 report.extra_images = ','.join(parts)
-                        # 실제 구 파일 삭제
+                        # 실제 구 파일 삭제 (폐기 전 NAS archive 보관)
                         try:
                             old_abs = os.path.join(current_app.root_path, old_path.lstrip('/'))
-                            if os.path.exists(old_abs): os.remove(old_abs)
+                            if os.path.exists(old_abs):
+                                from services.nas_storage import archive_and_remove
+                                archive_and_remove(old_abs, category='share_reports')
                         except Exception:
                             pass
                 except Exception:
@@ -854,10 +857,11 @@ def share_report_delete_image(report_id):
     report.extra_images = ','.join(paths[1:]) if len(paths) > 1 else ''
     db.session.commit()
             
-        # 실제 파일 삭제
+        # 실제 파일 삭제 (폐기 전 NAS archive 보관)
     abs_path = os.path.join(current_app.root_path, path.lstrip('/'))
     if os.path.exists(abs_path):
-        os.remove(abs_path)
+        from services.nas_storage import archive_and_remove
+        archive_and_remove(abs_path, category='share_reports')
             
     return jsonify({"status": "success", "msg": "삭제되었습니다."})
 

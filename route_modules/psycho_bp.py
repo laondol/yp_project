@@ -25,9 +25,13 @@ def _delete_upload(rel_path):
     try:
         p = os.path.join(current_app.root_path, rel_path.lstrip('/'))
         if os.path.exists(p):
-            os.remove(p)
-    except Exception:
-        pass
+            from services.nas_storage import archive_and_remove
+            archive_and_remove(p, category='psycho')
+    except Exception as e:
+        try:
+            current_app.logger.warning('[NAS-ARCHIVE] psycho 폐기 보관 오류: %s', e)
+        except Exception:
+            pass
 
 @psycho_bp.route('/psycho/list')
 def psycho_list():

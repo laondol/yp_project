@@ -491,7 +491,9 @@ def admin_news_delete(news_id):
     if article.image_path:
         img_path = os.path.join(current_app.root_path, article.image_path.lstrip('/'))
         try:
-            if os.path.exists(img_path): os.remove(img_path)
+            if os.path.exists(img_path):
+                from services.nas_storage import archive_and_remove
+                archive_and_remove(img_path, category='news')
         except: pass
     # 삭제한 기사 URL 블랙리스트 기록 — 자동 수집이 다시 넣지 않도록 영구 차단
     if article.source_url:

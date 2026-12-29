@@ -386,7 +386,31 @@ def ftp_backup(local_path, sub_dir):
         # 파일 업로드
         fname = os.path.basename(local_path)
         remote_path = f"{remote_dir.rstrip('/')}/{fname}"
-        return _ftp_store(ftp, remote_path, local_path)
+        ok = _ftp_store(ftp, remote_path, local_path)
+        if not ok:
+            return False
+        # 큰 첨부파일은 NAS에 보관 후 로컬 사본 제거 (단, 심사 중인 share_reports는 worker가 로컬을 읽으므로 유지)
+        try:
+            from flask import current_app as _ca
+            threshold = int(_ca.config.get('NAS_ONLY_ATTACHMENT_MB', 10)) * 1024 * 1024
+            sub_norm = (sub_dir or '').strip('/')
+            if os.path.isfile(local_path) and os.path.getsize(local_path) >= threshold \
+                    and not sub_norm.startswith('share_reports'):
+                try:
+                    ftp.voidcmd('TYPE I')
+                    rsize = ftp.size(remote_path)
+                except Exception:
+                    rsize = None
+                lsize = os.path.getsize(local_path)
+                if rsize is None or int(rsize) == lsize:
+                    os.remove(local_path)
+        except Exception as _e:
+            try:
+                from flask import current_app as _ca
+                _ca.logger.warning('[NAS] 큰 파일 로컬 제거 실패 %s: %s', local_path, _e)
+            except Exception:
+                pass
+        return True
     except Exception as e:
         try:
             from flask import current_app

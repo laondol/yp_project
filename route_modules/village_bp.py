@@ -1369,6 +1369,11 @@ def api_village_map_upload():
             save_path = _os.path.join(upload_dir, safe_name)
             file.seek(0)
             file.save(save_path)
+            try:
+                from services.nas_storage import store_upload
+                store_upload(save_path, 'village_map')
+            except Exception as _e:
+                current_app.logger.warning('[NAS] 마을 지도 동영상 보관 실패: %s', _e)
             return jsonify({"success": True, "url": f"/static/uploads/village_map/{safe_name}", "type": "video"})
         except Exception as e:
             return jsonify({"error": f"동영상 업로드 실패: {e}"}), 500
