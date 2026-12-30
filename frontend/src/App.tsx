@@ -9,6 +9,7 @@ import ShareList from './pages/ShareList'
 import ShareDetail from './pages/ShareDetail'
 import ShareReport from './pages/ShareReport'
 import ShareEdit from './pages/ShareEdit'
+import { ImageLightboxProvider } from './components/ImageLightbox'
 
 function HomeRoute() {
   const { user, introEnabled, loading } = useAuth()
@@ -169,6 +170,7 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <ImageLightboxProvider>
         {isPopup && <PopupBar />}
         {!isPopup && <NavBar />}
         {!isPopup && <FloatingMemo />}
@@ -324,6 +326,7 @@ export default function App() {
           </Routes>
         </div>
         {!isPopup && <Footer />}
+        </ImageLightboxProvider>
       </BrowserRouter>
     </AuthProvider>
   )

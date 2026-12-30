@@ -42,7 +42,13 @@ interface ContentEditorProps {
 
 type OverlayBox = { x: number; y: number; w: number; h: number; deg: number }
 
-/** 꿈꾸기/노트 공용 리치 에디터: contentEditable + 이미지 정렬/회전/크기 + 그림판 + 위치 */
+/** 함께사는표준편집기 (Hamkke Saneun Standard Editor)
+ *  contentEditable + 이미지 정렬/회전/크기 + 그림판 + 위치
+ *  함께사는양평(yp_project) 및 여주·양평(rwp/yyrbk) 공용 표준 리치 에디터
+ */
+export const HAMKKE_STANDARD_EDITOR_NAME = '함께사는표준편집기'
+export const HAMKKE_STANDARD_EDITOR_ID = 'hamkke-saneun-standard-editor'
+
 const ContentEditor = forwardRef<ContentEditorHandle, ContentEditorProps>(function ContentEditor({
   initialContent,
   showLocation = true,
